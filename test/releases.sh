@@ -16,19 +16,24 @@ cat > gh <<'GH'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
-  "pr list")
-    number=$(git log -1 --format=%s "$4")
-    echo "[{\"number\":$number,\"title\":\"change\",\"url\":\"test\",\"body\":\"Fixes #42\"}]"
-    ;;
   "api graphql")
-    echo '{"data":{"resource":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}'
+    node - "$*" <<'JS'
+let { execFileSync } = require("node:child_process");
+let data = {};
+let page = nodes => ({nodes, pageInfo: {hasNextPage:false,endCursor:null}});
+for (let [, alias, sha] of process.argv[2].matchAll(/(c\d+): search\(query: "repo:owner\/repo is:pr is:merged ([a-f0-9]+)"/g)) {
+  let number = Number(execFileSync("git", ["log","-1","--format=%s",sha]));
+  data[alias] = page([{number,title:"change",body:"Fixes #42",closingIssuesReferences:page([])}]);
+}
+console.log(JSON.stringify({data}));
+JS
     ;;
   *) echo "$*" | head -n 3 | tr '\n' ' ' >> calls; echo >> calls ;;
 esac
 GH
 chmod +x gh
 export PATH="$repo:$PATH"
-export INPUT_GH_TOKEN=test INPUT_DRY_RUN=false INPUT_INCLUDE_NIGHTLY=true
+export INPUT_GITHUB_REPOSITORY=owner/repo INPUT_GH_TOKEN=test INPUT_DRY_RUN=false INPUT_INCLUDE_NIGHTLY=true
 export INPUT_PACKAGES='{"@demo/core":"core","cli":"cli","other":"other","empty":"empty"}'
 export INPUT_PR_LABELS_TO_REMOVE=pending
 mkdir core cli other empty

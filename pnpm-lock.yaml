@@ -16,9 +16,6 @@ importers:
       semver:
         specifier: ^7.5.3
         version: 7.5.3
-      trim-newlines:
-        specifier: ^5.0.0
-        version: 5.0.0
       zod:
         specifier: ^3.22.3
         version: 3.22.3
@@ -2557,13 +2554,6 @@ packages:
       }
     engines: { node: ">=8.0" }
 
-  trim-newlines@5.0.0:
-    resolution:
-      {
-        integrity: sha512-kstfs+hgwmdsOadN3KgA+C68wPJwnZq4DN6WMDCvZapDWEF34W2TyPKN2v2+BJnZgIz5QOfxFeldLyYvdgRAwg==,
-      }
-    engines: { node: ">=14.16" }
-
   tsconfig-paths@3.14.2:
     resolution:
       {
@@ -4381,8 +4371,6 @@ snapshots:
   to-regex-range@5.0.1:
     dependencies:
       is-number: 7.0.0
-
-  trim-newlines@5.0.0: {}
 
   tsconfig-paths@3.14.2:
     dependencies:
