@@ -11084,6 +11084,8 @@ let issuePage = zod_1.z.object({
 let pullPage = zod_1.z.object({
     nodes: zod_1.z.array(zod_1.z.object({
         number,
+        merged: zod_1.z.boolean(),
+        repository: zod_1.z.object({ nameWithOwner: zod_1.z.string() }),
         title: zod_1.z.string(),
         body: zod_1.z.string(),
         closingIssuesReferences: issuePage,
@@ -11132,6 +11134,9 @@ async function findMergedPRs(commits, repository) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
         throw new Error("GITHUB_REPOSITORY must be owner/repository");
     }
+    let [owner, repo] = repository
+        .split("/")
+        .map((value) => JSON.stringify(value));
     let pending = [
         ...new Set(commits),
     ].map((commit) => ({ commit, cursor: null }));
@@ -11143,21 +11148,29 @@ async function findMergedPRs(commits, repository) {
         i += batch.length;
         let fields = batch.map(({ commit, cursor }, index) => {
             let after = JSON.stringify(cursor);
-            let query = JSON.stringify(`repo:${repository} is:pr is:merged ${commit}`);
-            return `c${index}: search(query: ${query}, type: ISSUE, first: 5, after: ${after}) {
-        nodes { ... on PullRequest {
-          number title body
-          closingIssuesReferences(first: 100) { ${issueFields} }
-        } }
-        pageInfo { hasNextPage endCursor }
+            return `c${index}: object(oid: ${JSON.stringify(commit)}) {
+        ... on Commit {
+          associatedPullRequests(first: 5, after: ${after}) {
+            nodes {
+              number title body merged repository { nameWithOwner }
+              closingIssuesReferences(first: 100) { ${issueFields} }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
       }`;
         });
-        let data = await (0, graphql_1.graphql)(fields.join("\n"), zod_1.z.record(pullPage));
+        let data = await (0, graphql_1.graphql)(`repository(owner:${owner}, name:${repo}) { ${fields.join("\n")} }`, zod_1.z.object({
+            repository: zod_1.z.record(zod_1.z.object({ associatedPullRequests: pullPage })),
+        }));
         for (let [index, { commit }] of batch.entries()) {
-            let page = data[`c${index}`];
+            let page = data.repository[`c${index}`]?.associatedPullRequests;
             if (!page)
-                throw new Error(`Missing GitHub search results for ${commit}`);
+                throw new Error(`Missing GitHub associations for ${commit}`);
             for (let pr of page.nodes) {
+                if (!pr.merged ||
+                    pr.repository.nameWithOwner.toLowerCase() !== repository.toLowerCase())
+                    continue;
                 if (/^chore: update version for release( \(pre\))?$/i.test(pr.title))
                     continue;
                 let issues = issuesByPr.get(pr.number);

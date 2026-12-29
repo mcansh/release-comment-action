@@ -31,18 +31,19 @@ let page = (nodes, endCursor = null) => ({
 });
 let issue = (number, nameWithOwner = "Owner/Repo") => ({number, repository: {nameWithOwner}});
 let pull = (number, title = "change") => ({
-  number, title, body: "Fixes #42", closingIssuesReferences: page([])
+  number, title, merged:true,repository:{nameWithOwner:"owner/repo"}, body: "Fixes #42", closingIssuesReferences: page([])
 });
 let data = {};
-if (query.includes("search(")) {
-  let aliases = [...query.matchAll(/(c\d+): search\(([^)]*)\)/g)];
+if (query.includes("associatedPullRequests(")) {
+  let aliases = [...query.replace(/\n/g," ").matchAll(/(c\d+): object\(.*?associatedPullRequests\(([^)]*)\)/g)];
   assert.ok(aliases.length > 0 && aliases.length <= 8);
+  data.repository = {};
   for (let [, key, args] of aliases) {
     let pr = pull(10);
     pr.closingIssuesReferences = page([issue(42), issue(90, "other/repo")], "issues");
-    data[key] = args.includes('after: "pulls"')
-      ? page([pull(11)])
-      : page([pr, pull(12, "chore: Update version for release")], "pulls");
+    data.repository[key] = {associatedPullRequests:args.includes('after: "pulls"')
+      ? page([pull(11),{...pull(13),merged:false},{...pull(14),repository:{nameWithOwner:"foreign/repo"}}])
+      : page([pr, pull(12, "chore: Update version for release")], "pulls")};
   }
 } else {
   assert.match(query, /pullRequest\(number: 10\)/);
