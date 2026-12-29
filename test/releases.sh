@@ -21,11 +21,11 @@ case "$1 $2" in
   "api graphql")
     node - "$*" <<'JS'
 let { execFileSync } = require("node:child_process");
-let data = {};
+let data = {repository:{}};
 let page = nodes => ({nodes, pageInfo: {hasNextPage:false,endCursor:null}});
-for (let [, alias, sha] of process.argv[2].matchAll(/(c\d+): search\(query: "repo:owner\/repo is:pr is:merged ([a-f0-9]+)"/g)) {
+for (let [, alias, sha] of process.argv[2].matchAll(/(c\d+): object\(oid: "([a-f0-9]+)"/g)) {
   let number = Number(execFileSync("git", ["log","-1","--format=%s",sha]));
-  data[alias] = page([{number,title:"change",body:"Fixes #42",closingIssuesReferences:page([])}]);
+  data.repository[alias] = {associatedPullRequests:page([{number,merged:true,repository:{nameWithOwner:"owner/repo"},title:"change",body:"Fixes #42",closingIssuesReferences:page([])}])};
 }
 console.log(JSON.stringify({data}));
 JS

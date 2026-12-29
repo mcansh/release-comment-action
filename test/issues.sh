@@ -19,7 +19,7 @@ cat > gh <<'GH'
 set -eu
 if [[ "$*" == *viewerDidAuthor* ]]; then exec node "$HISTORY_FIXTURE" "$@"; fi
 case "$1 $2" in
-  "api graphql") echo '{"data":{"c0":{"nodes":[{"number":1,"title":"test","body":"prefix #12. Fixes\t#18. Closes:  #19. fixed #20. RESOLVED #21. Fixes #0. `fix #33`\n> fix #34\n```\nfix #35\n```\n<!-- fix #36 -->","closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}' ;;
+  "api graphql") echo '{"data":{"repository":{"c0":{"associatedPullRequests":{"nodes":[{"merged":true,"repository":{"nameWithOwner":"owner/repo"},"number":1,"title":"test","body":"prefix #12. Fixes\t#18. Closes:  #19. fixed #20. RESOLVED #21. Fixes #0. `fix #33`\n> fix #34\n```\nfix #35\n```\n<!-- fix #36 -->","closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}' ;;
   "api --paginate")
     case "$*" in
       */18/labels*) echo '[[],[{"name":"Roadmap"}]]' ;;

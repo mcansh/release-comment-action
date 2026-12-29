@@ -18,6 +18,8 @@ let pullPage = z.object({
   nodes: z.array(
     z.object({
       number,
+      merged: z.boolean(),
+      repository: z.object({ nameWithOwner: z.string() }),
       title: z.string(),
       body: z.string(),
       closingIssuesReferences: issuePage,
@@ -81,6 +83,9 @@ export async function findMergedPRs(
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
     throw new Error("GITHUB_REPOSITORY must be owner/repository");
   }
+  let [owner, repo] = repository
+    .split("/")
+    .map((value) => JSON.stringify(value));
   let pending: { commit: string; cursor: string | null }[] = [
     ...new Set(commits),
   ].map((commit) => ({ commit, cursor: null }));
@@ -92,22 +97,33 @@ export async function findMergedPRs(
     i += batch.length;
     let fields = batch.map(({ commit, cursor }, index) => {
       let after = JSON.stringify(cursor);
-      let query = JSON.stringify(
-        `repo:${repository} is:pr is:merged ${commit}`
-      );
-      return `c${index}: search(query: ${query}, type: ISSUE, first: 5, after: ${after}) {
-        nodes { ... on PullRequest {
-          number title body
-          closingIssuesReferences(first: 100) { ${issueFields} }
-        } }
-        pageInfo { hasNextPage endCursor }
+      return `c${index}: object(oid: ${JSON.stringify(commit)}) {
+        ... on Commit {
+          associatedPullRequests(first: 5, after: ${after}) {
+            nodes {
+              number title body merged repository { nameWithOwner }
+              closingIssuesReferences(first: 100) { ${issueFields} }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
       }`;
     });
-    let data = await graphql(fields.join("\n"), z.record(pullPage));
+    let data = await graphql(
+      `repository(owner:${owner}, name:${repo}) { ${fields.join("\n")} }`,
+      z.object({
+        repository: z.record(z.object({ associatedPullRequests: pullPage })),
+      })
+    );
     for (let [index, { commit }] of batch.entries()) {
-      let page = data[`c${index}`];
-      if (!page) throw new Error(`Missing GitHub search results for ${commit}`);
+      let page = data.repository[`c${index}`]?.associatedPullRequests;
+      if (!page) throw new Error(`Missing GitHub associations for ${commit}`);
       for (let pr of page.nodes) {
+        if (
+          !pr.merged ||
+          pr.repository.nameWithOwner.toLowerCase() !== repository.toLowerCase()
+        )
+          continue;
         if (/^chore: update version for release( \(pre\))?$/i.test(pr.title))
           continue;
         let issues = issuesByPr.get(pr.number);
