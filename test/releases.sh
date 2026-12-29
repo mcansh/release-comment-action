@@ -6,6 +6,7 @@ repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
 export GIT_CONFIG_GLOBAL=/dev/null
+unset GITHUB_REF
 git init -q
 git config user.email test@example.com
 git config user.name Test
@@ -36,7 +37,7 @@ change() {
   shift
   for package in "$@"; do echo "$number" >> "$package/file"; done
   git add core cli other empty
-  GIT_COMMITTER_DATE="2024-01-01T00:00:0${number}Z" git commit -qm "$number"
+  GIT_COMMITTER_DATE="2024-01-01T00:00:00Z" git commit -qm "$number"
 }
 
 change 1 core cli other empty
@@ -84,6 +85,39 @@ test ! -s calls
 change 7 other
 git tag new@1.0.0
 git tag other@2.0.3
-if INPUT_PACKAGES='{"other":"other","new":"new"}' node "$action" > result; then exit 1; fi
-grep -q 'No previous stable release found for new@1.0.0' result
+INPUT_PACKAGES='{"new":"new","other":"other"}' node "$action" > result
+grep -q 'Skipping new@1.0.0' result
+grep -q '^pr comment 7 .*other@2.0.3' calls
+
+for channel in pre alpha beta rc; do
+  git tag "$channel@1.9.0" HEAD~2
+  git tag "$channel@2.0.0-$channel.0" HEAD~1
+  git tag "$channel@2.0.0-$channel.1"
+  : > calls
+  INPUT_PACKAGES="{\"$channel\":\"other\"}" node "$action"
+  grep -q "^pr comment 7 .*$channel@2.0.0-$channel.1" calls
+  test "$(grep -c '^pr comment' calls)" = 1
+  : > calls
+  GITHUB_REF="refs/tags/$channel@2.0.0-$channel.0" INPUT_PACKAGE_NAME="$channel" INPUT_PACKAGES='' INPUT_DIRECTORY_TO_CHECK=other node "$action"
+  grep -q "^pr comment 6 .*2.0.0-$channel.0" calls
+  test "$(grep -c '^pr comment' calls)" = 1
+done
+
+git tag maintenance@1.3.0 HEAD~2
+git tag maintenance@2.0.0 HEAD~1
+git tag maintenance@1.4.0
+: > calls
+INPUT_PACKAGES='' INPUT_PACKAGE_NAME=maintenance INPUT_DIRECTORY_TO_CHECK=other node "$action"
+grep -q '^pr comment 6 .*`1.4.0`' calls
+grep -q '^pr comment 7 .*`1.4.0`' calls
+
+git tag gap@1.0.0 HEAD~1
+git tag gap@1.1.0-beta.2
+: > calls
+if INPUT_PACKAGES='{"gap":"other"}' node "$action" > result; then exit 1; fi
+grep -q 'No previous release found for gap@1.1.0-beta.2' result
 test ! -s calls
+
+git clone -q --depth=1 "file://$repo" shallow
+if (cd shallow && node "$action" > result); then exit 1; fi
+grep -q 'fetch-depth: 0' shallow/result

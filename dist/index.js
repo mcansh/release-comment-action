@@ -11144,6 +11144,10 @@ let ISSUE_LABELS_TO_KEEP_OPEN = core.getInput("ISSUE_LABELS_TO_KEEP_OPEN");
 process.env.GH_TOKEN = core.getInput("GH_TOKEN", { required: !DRY_RUN });
 let debug = console.debug;
 async function getTargets() {
+    let shallow = await (0, exec_1.execCmd)("git", "rev-parse", "--is-shallow-repository");
+    if (shallow.stdout === "true") {
+        throw new Error("Release history is incomplete. Check out with fetch-depth: 0.");
+    }
     if (!PACKAGES) {
         if (!PACKAGE_NAME)
             core.warning("`PACKAGE_NAME` is not set, we'll get all tags");
@@ -11180,7 +11184,12 @@ function addReleases(groups, key, releases) {
 async function main() {
     let commits = new Map();
     for (let { name, directory, currentTag } of await getTargets()) {
-        let { latest, previous, isStable } = await (0, tags_1.findBoundingTags)(name, !currentTag && INCLUDE_NIGHTLY, currentTag);
+        let range = await (0, tags_1.findBoundingTags)(name, !currentTag && INCLUDE_NIGHTLY, currentTag);
+        if (!range) {
+            core.warning(`Skipping ${currentTag}: no earlier package tags in history.`);
+            continue;
+        }
+        let { latest, previous, isStable } = range;
         let release = { version: currentTag ?? latest.clean, isStable };
         for (let commit of await getCommits(previous, latest, directory)) {
             addReleases(commits, commit, [release]);
@@ -11210,7 +11219,7 @@ function releaseComment(releases, subject) {
     return `🤖 Hello there,\n\nWe just published version ${versions} which ${verb} this ${subject}. If you'd like to take it for a test run please try it out and let us know what you think!\n\nThanks!`;
 }
 async function getCommits(from, to, directory) {
-    let gitCommitsResult = await (0, exec_1.execCmd)("git", "log", "--pretty=format:%H", `${from.raw}...${to.raw}`, "--", directory);
+    let gitCommitsResult = await (0, exec_1.execCmd)("git", "log", "--pretty=format:%H", `refs/tags/${from.raw}..refs/tags/${to.raw}`, "--", directory);
     if (gitCommitsResult.stderr) {
         core.error(gitCommitsResult.stderr);
         throw new Error(gitCommitsResult.stderr);
@@ -11418,70 +11427,78 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.findBoundingTags = void 0;
 const semver_1 = __importDefault(__nccwpck_require__(1228));
 const exec_1 = __nccwpck_require__(3265);
+let nightly = "v0.0.0-nightly-";
+function parseTag(raw, prefix, includeNightly) {
+    let clean = raw.slice(prefix.length);
+    if (raw.startsWith(nightly)) {
+        if (!includeNightly)
+            return;
+        clean = raw;
+    }
+    else if (!raw.startsWith(prefix)) {
+        return;
+    }
+    if (semver_1.default.valid(clean))
+        return { raw, clean };
+}
 async function findBoundingTags(packageName, includeNightly, currentTag) {
     let prefix = packageName ? `${packageName}@` : "";
-    let nightly = "v0.0.0-nightly-";
-    let { stdout, stderr } = await (0, exec_1.execCmd)("git", "tag", "--list", currentTag ? "--merged=HEAD" : "", "--sort=-creatordate", "--", `${prefix}*`, packageName && includeNightly ? `${nightly}*` : "");
-    if (stderr)
-        throw new Error(stderr);
-    let tags = [];
-    for (let raw of stdout.split("\n")) {
-        if (raw.startsWith(prefix)) {
-            tags.push({ raw, clean: raw.slice(prefix.length) });
+    function parseTags(output) {
+        return output
+            .split("\n")
+            .flatMap((raw) => parseTag(raw, prefix, includeNightly) ?? []);
+    }
+    async function history(ref) {
+        let { stdout } = await (0, exec_1.execCmd)("git", "tag", `--merged=${ref}`, "--sort=-version:refname", "--sort=-creatordate", "--", `${prefix}*`, prefix && includeNightly ? `${nightly}*` : "");
+        return parseTags(stdout);
+    }
+    async function currentRelease() {
+        if (currentTag)
+            return parseTag(currentTag, prefix, includeNightly);
+        let ref = process.env.GITHUB_REF;
+        if (ref?.startsWith("refs/tags/")) {
+            return parseTag(ref.slice("refs/tags/".length), prefix, includeNightly);
         }
-        else if (includeNightly && raw.startsWith(nightly)) {
-            tags.push({ raw, clean: raw });
-        }
+        let { stdout } = await (0, exec_1.execCmd)("git", "tag", "--points-at", "HEAD");
+        let matches = parseTags(stdout);
+        if (matches.length > 1)
+            throw new Error("Multiple release tags at HEAD. Specify PACKAGE_NAME or trigger on a tag.");
+        return matches[0] ?? (await history("HEAD"))[0];
     }
-    let latest = currentTag
-        ? tags.find((tag) => tag.raw === currentTag)
-        : tags[0];
-    if (!latest || !semver_1.default.valid(latest.clean)) {
-        throw new Error(`No valid release tag found for ${currentTag || packageName || "this repository"}`);
+    let latest = await currentRelease();
+    if (!latest)
+        throw new Error(`No valid release tag found for ${packageName || "this repository"}`);
+    let { raw } = latest;
+    let tags = (await history(`refs/tags/${raw}`)).filter((tag) => tag.raw !== raw);
+    let isStable = !semver_1.default.prerelease(latest.clean);
+    let previous = latest.clean.startsWith(nightly)
+        ? tags[0]
+        : findPreviousRelease(latest, tags);
+    if (!previous) {
+        if (currentTag && !tags.length)
+            return;
+        throw new Error(`No previous release found for ${latest.raw}`);
     }
-    let previous = tags[1];
-    if (currentTag) {
-        let version = latest.clean;
-        tags = tags
-            .filter((tag) => semver_1.default.valid(tag.clean) && semver_1.default.lt(tag.clean, version))
-            .sort((a, b) => semver_1.default.rcompare(a.clean, b.clean));
-        previous = tags[0];
-    }
-    let prerelease = semver_1.default.prerelease(latest.clean);
-    let isStable = prerelease === null;
-    if (isStable || prerelease?.join(".") === "pre.0") {
-        previous = findPreviousStableRelease(latest, tags);
-    }
-    else if (prerelease && !latest.clean.startsWith(nightly)) {
-        if (typeof prerelease[1] !== "number") {
-            throw new Error(`Unable to parse prerelease ${latest.raw}`);
-        }
-        let priorTag = prefix +
-            latest.clean.replace(`-${prerelease.join(".")}`, `-${prerelease[0]}.${prerelease[1] - 1}`);
-        let prior = tags.find((tag) => tag.raw === priorTag);
-        if (!prior) {
-            throw new Error(`Unable to find prior prerelease tag ${priorTag}`);
-        }
-        previous = prior;
-    }
-    if (!previous)
-        throw new Error(`No previous tag found for ${latest.raw}`);
-    console.debug(JSON.stringify({ latest, previous, isStable }));
     return { previous, latest, isStable };
 }
 exports.findBoundingTags = findBoundingTags;
-function findPreviousStableRelease(latest, tags) {
-    let expectedMajor = semver_1.default.major(latest.clean);
-    if (semver_1.default.minor(latest.clean) === 0 && semver_1.default.patch(latest.clean) === 0) {
-        expectedMajor -= 1;
+function findPreviousRelease(latest, tags) {
+    let version = new semver_1.default.SemVer(latest.clean);
+    let identifiers = version.prerelease;
+    let sequence = identifiers[identifiers.length - 1];
+    if (typeof sequence === "number" && sequence > 0 && identifiers.length > 1) {
+        let prior = [...identifiers.slice(0, -1), sequence - 1].join(".");
+        let expected = `${version.major}.${version.minor}.${version.patch}-${prior}`;
+        return tags.find((tag) => semver_1.default.eq(tag.clean, expected));
     }
-    let previous = tags.find((tag) => tag.raw !== latest.raw &&
-        semver_1.default.prerelease(tag.clean) === null &&
-        semver_1.default.major(tag.clean) === expectedMajor);
-    if (!previous) {
-        throw new Error(`No previous stable release found for ${latest.raw} in major version ${expectedMajor}`);
-    }
-    return previous;
+    let major = version.minor === 0 && version.patch === 0
+        ? version.major - 1
+        : version.major;
+    return tags
+        .filter((tag) => !semver_1.default.prerelease(tag.clean) &&
+        semver_1.default.major(tag.clean) === major &&
+        semver_1.default.lt(tag.clean, version))
+        .sort((a, b) => semver_1.default.rcompare(a.clean, b.clean))[0];
 }
 
 
