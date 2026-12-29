@@ -40,3 +40,6 @@ inputs:
   ISSUE_LABELS_TO_REMOVE:
     description: "Any labels to remove when commenting on and closing issues about STABLE releases"
     required: false
+  ISSUE_LABELS_TO_KEEP_OPEN:
+    description: "Leave issues with this label open. If labels cannot be verified, keep the issue open."
+    required: false

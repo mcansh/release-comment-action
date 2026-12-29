@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "pnpm run build && bash test/releases.sh",
+    "test": "pnpm run build && bash test/releases.sh && bash test/issues.sh",
     "build": "ncc build src/index.ts --license licenses.txt",
     "lint": "eslint --cache --fix --ignore-path .eslintignore .",
     "format": "prettier --write --ignore-path .eslintignore ."

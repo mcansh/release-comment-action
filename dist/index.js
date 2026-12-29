@@ -11117,6 +11117,7 @@ const core = __importStar(__nccwpck_require__(7733));
 const semver_1 = __importDefault(__nccwpck_require__(1228));
 const trim_newlines_1 = __nccwpck_require__(8646);
 const zod_1 = __nccwpck_require__(9303);
+const references_1 = __nccwpck_require__(2198);
 const exec_1 = __nccwpck_require__(3265);
 const tags_1 = __nccwpck_require__(2404);
 /*
@@ -11239,15 +11240,15 @@ async function commentOnIssue(issue, releases) {
     let issueComment = releaseComment(releases, "issue");
     let isStable = releases.some((release) => release.isStable);
     debug(`Issue: https://github.com/${GITHUB_REPOSITORY}/issues/${issue}`);
-    let shouldClose = true;
+    let shouldClose = !ISSUE_LABELS_TO_KEEP_OPEN;
     if (ISSUE_LABELS_TO_KEEP_OPEN) {
         try {
-            let labels = await getIssueLabels(String(issue));
+            let labels = await getIssueLabels(issue);
             console.log("Labels on issue #" + issue + ": " + labels.join(", "));
-            shouldClose = !labels.includes(ISSUE_LABELS_TO_KEEP_OPEN);
+            shouldClose = !labels.some((label) => label.toLowerCase() === ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase());
         }
         catch (err) {
-            debug(`⚠️ Unable to get labels for issue #${issue}: ${String(err)}`);
+            core.warning(`Leaving issue #${issue} open because its labels could not be verified: ${String(err)}`);
         }
     }
     if (DRY_RUN) {
@@ -11274,24 +11275,6 @@ async function commentOnIssue(issue, releases) {
             await (0, exec_1.execCmd)("gh", "issue", "edit", String(issue), "--remove-label", ISSUE_LABELS_TO_REMOVE);
         }
     }
-}
-async function getIssuesClosedViaBody(prBody) {
-    if (!prBody)
-        return [];
-    /**
-     * This regex matches for one of github's issue references for auto linking an issue to a PR
-     * as that only happens when the PR is sent to the default branch of the repo
-     * https://docs.github.com/en/issues/tracking-your-work-with-issues/linking-a-pull-request-to-an-issue#linking-a-pull-request-to-an-issue-using-a-keyword
-     */
-    let regex = /(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)(:)?\s#([0-9]+)/gi;
-    let matches = prBody.match(regex);
-    if (!matches)
-        return [];
-    let issuesMatch = matches.map((match) => {
-        let [, issueNumber] = match.split(" #");
-        return parseInt(issueNumber, 10);
-    });
-    return issuesMatch;
 }
 let pullRequestResultSchema = zod_1.z.object({
     number: zod_1.z.number(),
@@ -11321,7 +11304,7 @@ async function findMergedPRs(commits) {
             return;
         }
         let linkedIssues = await getIssuesLinkedToPullRequest(pr.url);
-        let issuesClosedViaBody = await getIssuesClosedViaBody(pr.body);
+        let issuesClosedViaBody = (0, references_1.getIssuesClosedViaBody)(pr.body);
         debug(JSON.stringify({ pr: pr.number, linkedIssues, issuesClosedViaBody }));
         let uniqueIssues = new Set([...linkedIssues, ...issuesClosedViaBody]);
         return {
@@ -11379,61 +11362,46 @@ async function getIssuesLinkedToPullRequest(prHtmlUrl) {
     }
     return valid.data.data.resource.closingIssuesReferences.nodes.map((node) => node.number);
 }
-let issueLabelsSchema = zod_1.z.object({
-    data: zod_1.z.object({
-        repository: zod_1.z.object({
-            issue: zod_1.z.object({
-                number: zod_1.z.number(),
-                title: zod_1.z.string(),
-                url: zod_1.z.string(),
-                labels: zod_1.z.object({
-                    nodes: zod_1.z.array(zod_1.z.object({
-                        name: zod_1.z.string(),
-                    })),
-                }),
-            }),
-        }),
-    }),
-});
-async function getIssueLabels(number) {
-    let gql = String.raw;
-    let query = gql `
-    query ($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) {
-        issue(number: $number) {
-          number
-          title
-          url
-          labels(first: 25) {
-            nodes {
-              name
-            }
-          }
-        }
-      }
-    }
-  `;
-    let [owner, repo] = GITHUB_REPOSITORY.split("/");
-    let result = await (0, exec_1.execCmd)("gh", "api", "graphql", "--field", `owner=${owner}`, "--field", `repo=${repo}`, "--field", `number=${number}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
-    if (result.stderr) {
-        core.error(result.stderr);
-        throw new Error(result.stderr);
-    }
-    debug(result.stdout);
-    let parsed = JSON.parse(result.stdout);
-    let valid = issueLabelsSchema.safeParse(parsed);
-    if (!valid.success) {
-        core.error(`Unexpected result from graphql query`);
-        core.error(JSON.stringify(valid.error));
-        throw new Error(`Unexpected result from graphql query`);
-    }
-    return valid.data.data.repository.issue.labels.nodes.map((node) => node.name);
+async function getIssueLabels(issue) {
+    let { stdout } = await (0, exec_1.execCmd)("gh", "api", "--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/issues/${issue}/labels?per_page=100`);
+    let pages = zod_1.z
+        .array(zod_1.z.array(zod_1.z.object({ name: zod_1.z.string() })))
+        .nonempty()
+        .parse(JSON.parse(stdout));
+    return pages.flat().map((label) => label.name);
 }
 main().then(() => {
     process.exit(0);
 }, (error) => {
     core.setFailed(`Action failed with error ${error}`);
 });
+
+
+/***/ }),
+
+/***/ 2198:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.getIssuesClosedViaBody = void 0;
+function getIssuesClosedViaBody(body) {
+    let prose = body
+        .replace(/<!--[^]*?(?:-->|$)/g, " ")
+        .replace(/^[ \t]*(`{3,}|~{3,})[^]*?(?:^[ \t]*\1[ \t]*$|(?![^]))/gm, " ")
+        .replace(/^(?:[ \t]*>| {4}|\t).*$/gm, " ")
+        .replace(/(`+)[^`]*?\1/g, " ");
+    let keyword = /(?:^|[^\p{L}\p{N}_-])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?[ \t]+#(\d+)(?![\p{L}\p{N}_])/giu;
+    let issues = new Set();
+    for (let [, digits] of prose.matchAll(keyword)) {
+        let number = Number(digits);
+        if (Number.isSafeInteger(number) && number > 0)
+            issues.add(number);
+    }
+    return [...issues];
+}
+exports.getIssuesClosedViaBody = getIssuesClosedViaBody;
 
 
 /***/ }),
