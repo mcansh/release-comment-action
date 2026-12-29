@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { findMergedPRs } from "./discovery";
 import { planAnnouncements, type Announcement, type Release } from "./plan";
+import { inspectTargets, type TargetState } from "./history";
 import { execCmd } from "./exec";
 import { findBoundingTags, type Tag } from "./tags";
 
@@ -89,9 +90,12 @@ async function main() {
 
   let pulls = await findMergedPRs([...commits.keys()], GITHUB_REPOSITORY);
   let targets = planAnnouncements(commits, pulls);
+  let states = await inspectTargets(targets, GITHUB_REPOSITORY);
   let operations = [];
   for (let target of targets) {
-    operations.push(...(await planOperations(target)));
+    operations.push(
+      ...(await planOperations(target, states.get(target.number)!))
+    );
   }
   for (let { kind, action, number, args, preview } of operations) {
     if (DRY_RUN) {
@@ -153,35 +157,44 @@ async function getCommits(
   return gitCommits;
 }
 
-async function planOperations({ kind, number, releases }: Announcement) {
+async function planOperations(
+  { kind, number, releases }: Announcement,
+  state: TargetState
+) {
   let isPr = kind === "pr";
   let target = `${isPr ? "PR" : "issue"} #${number}`;
   let body = releaseComment(releases, isPr ? "pull request" : "issue");
-  let operations = [
-    {
+  let operations = [];
+  if (!state.announced)
+    operations.push({
       kind,
       number,
       action: "comment",
-      args: ["--body", body],
+      args: ["--body", body + "\n\n" + state.marker],
       preview: `comment on ${target}: ${body}`,
-    },
-  ];
+    });
   let remove = isPr ? PR_LABELS_TO_REMOVE : ISSUE_LABELS_TO_REMOVE;
   let keepOpen = isPr ? "" : ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase();
-  let close = !isPr;
-  if (keepOpen) {
+  let close = !isPr && !state.closed;
+  let labels = state.labels;
+  if (!labels && (keepOpen || remove)) {
     try {
-      let labels = await getIssueLabels(number);
-      close = !labels.some((label) => label.toLowerCase() === keepOpen);
+      labels = await getIssueLabels(number);
     } catch (error) {
-      close = false;
-      core.warning(
-        `Leaving issue #${number} open because its labels could not be verified: ${String(
-          error
-        )}`
-      );
+      if (keepOpen) close = false;
+      core.warning(`Could not verify labels for #${number}: ${String(error)}`);
     }
   }
+  let current = new Set(labels?.map((label) => label.toLowerCase()));
+  if (keepOpen && current.has(keepOpen)) close = false;
+  remove = remove
+    .split(",")
+    .map((label) => label.trim())
+    .filter(
+      (label) =>
+        label.toLowerCase() !== keepOpen && current.has(label.toLowerCase())
+    )
+    .join(",");
   if (close)
     operations.push({
       kind,

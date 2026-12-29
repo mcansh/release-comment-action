@@ -11070,7 +11070,7 @@ exports.NEVER = parseUtil_1.INVALID;
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.findMergedPRs = void 0;
 const zod_1 = __nccwpck_require__(9303);
-const exec_1 = __nccwpck_require__(3265);
+const graphql_1 = __nccwpck_require__(2614);
 const references_1 = __nccwpck_require__(2198);
 let pageInfo = zod_1.z.object({
     hasNextPage: zod_1.z.boolean(),
@@ -11092,13 +11092,6 @@ let pullPage = zod_1.z.object({
 });
 let issueFields = `nodes { number repository { nameWithOwner } }
   pageInfo { hasNextPage endCursor }`;
-async function graphql(fields, schema) {
-    let { stdout } = await (0, exec_1.execCmd)("gh", "api", "graphql", "--raw-field", `query=query { ${fields} }`);
-    let response = zod_1.z
-        .object({ data: zod_1.z.unknown(), errors: zod_1.z.never().optional() })
-        .parse(JSON.parse(stdout));
-    return schema.parse(response.data);
-}
 function nextCursor({ hasNextPage, endCursor }) {
     if (!hasNextPage)
         return null;
@@ -11123,7 +11116,7 @@ async function linkedIssues(pr, repository) {
             .split("/")
             .map((value) => JSON.stringify(value));
         let after = JSON.stringify(cursor);
-        let data = await graphql(`repository(owner: ${owner}, name: ${repo}) {
+        let data = await (0, graphql_1.graphql)(`repository(owner: ${owner}, name: ${repo}) {
         pullRequest(number: ${pr.number}) {
           closingIssuesReferences(first: 100, after: ${after}) { ${issueFields} }
         }
@@ -11159,7 +11152,7 @@ async function findMergedPRs(commits, repository) {
         pageInfo { hasNextPage endCursor }
       }`;
         });
-        let data = await graphql(fields.join("\n"), zod_1.z.record(pullPage));
+        let data = await (0, graphql_1.graphql)(fields.join("\n"), zod_1.z.record(pullPage));
         for (let [index, { commit }] of batch.entries()) {
             let page = data[`c${index}`];
             if (!page)
@@ -11209,6 +11202,104 @@ exports.execCmd = execCmd;
 
 /***/ }),
 
+/***/ 2614:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.graphql = void 0;
+const zod_1 = __nccwpck_require__(9303);
+const exec_1 = __nccwpck_require__(3265);
+async function graphql(fields, schema) {
+    let { stdout } = await (0, exec_1.execCmd)("gh", "api", "graphql", "--raw-field", `query=query { ${fields} }`);
+    let response = zod_1.z
+        .object({ data: zod_1.z.unknown(), errors: zod_1.z.never().optional() })
+        .parse(JSON.parse(stdout));
+    return schema.parse(response.data);
+}
+exports.graphql = graphql;
+
+
+/***/ }),
+
+/***/ 4620:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.inspectTargets = void 0;
+const zod_1 = __nccwpck_require__(9303);
+const graphql_1 = __nccwpck_require__(2614);
+let response = zod_1.z.object({
+    repository: zod_1.z.record(zod_1.z.object({
+        closed: zod_1.z.boolean(),
+        labels: zod_1.z.object({
+            nodes: zod_1.z.array(zod_1.z.object({ name: zod_1.z.string() })),
+            pageInfo: zod_1.z.object({ hasNextPage: zod_1.z.boolean() }),
+        }),
+        comments: zod_1.z.object({
+            nodes: zod_1.z.array(zod_1.z.object({ body: zod_1.z.string(), viewerDidAuthor: zod_1.z.boolean() })),
+            pageInfo: zod_1.z.object({
+                hasPreviousPage: zod_1.z.boolean(),
+                startCursor: zod_1.z.string().nullable(),
+            }),
+        }),
+    })),
+});
+async function inspectTargets(targets, repository) {
+    let [owner, repo] = repository
+        .split("/")
+        .map((value) => JSON.stringify(value));
+    let states = new Map();
+    let pending = targets.map((target) => ({ target, before: null }));
+    while (pending.length) {
+        let batch = pending.splice(0, 8);
+        let fields = batch.map(({ target, before }) => {
+            let field = target.kind === "pr" ? "pullRequest" : "issue";
+            return `t${target.number}: ${field}(number: ${target.number}) {
+        closed
+        labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+        comments(last: 50, before: ${JSON.stringify(before)}) {
+          nodes { body viewerDidAuthor }
+          pageInfo { hasPreviousPage startCursor }
+        }
+      }`;
+        });
+        let data = await (0, graphql_1.graphql)(`repository(owner:${owner}, name:${repo}) { ${fields.join("\n")} }`, response);
+        for (let { target, before } of batch) {
+            let result = data.repository[`t${target.number}`];
+            if (!result)
+                throw new Error(`Missing target #${target.number}`);
+            let { comments, closed, labels } = result;
+            let tags = target.releases.map((release) => release.tag).sort();
+            let marker = `<!-- release-comment-action:${encodeURIComponent(JSON.stringify(tags))} -->`;
+            let announced = comments.nodes.some((comment) => comment.viewerDidAuthor && comment.body.endsWith(marker));
+            if (!announced && comments.pageInfo.hasPreviousPage) {
+                let cursor = comments.pageInfo.startCursor;
+                if (!cursor || cursor === before)
+                    throw new Error("Invalid comment cursor");
+                pending.push({ target, before: cursor });
+                continue;
+            }
+            states.set(target.number, {
+                marker,
+                announced,
+                closed,
+                labels: labels.pageInfo.hasNextPage
+                    ? undefined
+                    : labels.nodes.map((label) => label.name),
+            });
+        }
+    }
+    return states;
+}
+exports.inspectTargets = inspectTargets;
+
+
+/***/ }),
+
 /***/ 474:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -11246,6 +11337,7 @@ const semver_1 = __importDefault(__nccwpck_require__(1228));
 const zod_1 = __nccwpck_require__(9303);
 const discovery_1 = __nccwpck_require__(3935);
 const plan_1 = __nccwpck_require__(4018);
+const history_1 = __nccwpck_require__(4620);
 const exec_1 = __nccwpck_require__(3265);
 const tags_1 = __nccwpck_require__(2404);
 let PACKAGES = core.getInput("PACKAGES");
@@ -11313,9 +11405,10 @@ async function main() {
     }
     let pulls = await (0, discovery_1.findMergedPRs)([...commits.keys()], GITHUB_REPOSITORY);
     let targets = (0, plan_1.planAnnouncements)(commits, pulls);
+    let states = await (0, history_1.inspectTargets)(targets, GITHUB_REPOSITORY);
     let operations = [];
     for (let target of targets) {
-        operations.push(...(await planOperations(target)));
+        operations.push(...(await planOperations(target, states.get(target.number))));
     }
     for (let { kind, action, number, args, preview } of operations) {
         if (DRY_RUN) {
@@ -11349,32 +11442,41 @@ async function getCommits(from, to, directory) {
     debug(`> commitCount: ${gitCommits.length}`);
     return gitCommits;
 }
-async function planOperations({ kind, number, releases }) {
+async function planOperations({ kind, number, releases }, state) {
     let isPr = kind === "pr";
     let target = `${isPr ? "PR" : "issue"} #${number}`;
     let body = releaseComment(releases, isPr ? "pull request" : "issue");
-    let operations = [
-        {
+    let operations = [];
+    if (!state.announced)
+        operations.push({
             kind,
             number,
             action: "comment",
-            args: ["--body", body],
+            args: ["--body", body + "\n\n" + state.marker],
             preview: `comment on ${target}: ${body}`,
-        },
-    ];
+        });
     let remove = isPr ? PR_LABELS_TO_REMOVE : ISSUE_LABELS_TO_REMOVE;
     let keepOpen = isPr ? "" : ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase();
-    let close = !isPr;
-    if (keepOpen) {
+    let close = !isPr && !state.closed;
+    let labels = state.labels;
+    if (!labels && (keepOpen || remove)) {
         try {
-            let labels = await getIssueLabels(number);
-            close = !labels.some((label) => label.toLowerCase() === keepOpen);
+            labels = await getIssueLabels(number);
         }
         catch (error) {
-            close = false;
-            core.warning(`Leaving issue #${number} open because its labels could not be verified: ${String(error)}`);
+            if (keepOpen)
+                close = false;
+            core.warning(`Could not verify labels for #${number}: ${String(error)}`);
         }
     }
+    let current = new Set(labels?.map((label) => label.toLowerCase()));
+    if (keepOpen && current.has(keepOpen))
+        close = false;
+    remove = remove
+        .split(",")
+        .map((label) => label.trim())
+        .filter((label) => label.toLowerCase() !== keepOpen && current.has(label.toLowerCase()))
+        .join(",");
     if (close)
         operations.push({
             kind,
