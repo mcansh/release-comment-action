@@ -56,3 +56,7 @@ Each released package needs a previous tag. The action fails before posting comm
 
 [remix]: https://github.com/remix-run/remix
 [react_router]: https://github.com/remix-run/react-router
+
+### Issue closure
+
+The action reads GitHub's closing references and local references such as `Fixes #42` in PR descriptions. Use `ISSUE_LABELS_TO_KEEP_OPEN` to specify a single label, such as `Roadmap`. The action checks every page of labels, ignores case, and leaves the issue open if the lookup fails.

@@ -3,6 +3,7 @@ import semver from "semver";
 import { trimNewlines } from "trim-newlines";
 import { z } from "zod";
 
+import { getIssuesClosedViaBody } from "./references";
 import { execCmd } from "./exec";
 import { findBoundingTags, type Tag } from "./tags";
 
@@ -180,14 +181,21 @@ async function commentOnIssue(issue: number, releases: Release[]) {
 
   debug(`Issue: https://github.com/${GITHUB_REPOSITORY}/issues/${issue}`);
 
-  let shouldClose = true;
+  let shouldClose = !ISSUE_LABELS_TO_KEEP_OPEN;
   if (ISSUE_LABELS_TO_KEEP_OPEN) {
     try {
-      let labels = await getIssueLabels(String(issue));
+      let labels = await getIssueLabels(issue);
       console.log("Labels on issue #" + issue + ": " + labels.join(", "));
-      shouldClose = !labels.includes(ISSUE_LABELS_TO_KEEP_OPEN);
+      shouldClose = !labels.some(
+        (label) =>
+          label.toLowerCase() === ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase()
+      );
     } catch (err) {
-      debug(`⚠️ Unable to get labels for issue #${issue}: ${String(err)}`);
+      core.warning(
+        `Leaving issue #${issue} open because its labels could not be verified: ${String(
+          err
+        )}`
+      );
     }
   }
 
@@ -241,28 +249,6 @@ type MergedPR = {
   issues: Array<number>;
 };
 
-async function getIssuesClosedViaBody(prBody: string): Promise<Array<number>> {
-  if (!prBody) return [];
-
-  /**
-   * This regex matches for one of github's issue references for auto linking an issue to a PR
-   * as that only happens when the PR is sent to the default branch of the repo
-   * https://docs.github.com/en/issues/tracking-your-work-with-issues/linking-a-pull-request-to-an-issue#linking-a-pull-request-to-an-issue-using-a-keyword
-   */
-  let regex =
-    /(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)(:)?\s#([0-9]+)/gi;
-
-  let matches = prBody.match(regex);
-  if (!matches) return [];
-
-  let issuesMatch = matches.map((match) => {
-    let [, issueNumber] = match.split(" #");
-    return parseInt(issueNumber, 10);
-  });
-
-  return issuesMatch;
-}
-
 let pullRequestResultSchema = z.object({
   number: z.number(),
   title: z.string(),
@@ -307,7 +293,7 @@ async function findMergedPRs(commits: Array<string>): Promise<MergedPR[]> {
       }
 
       let linkedIssues = await getIssuesLinkedToPullRequest(pr.url);
-      let issuesClosedViaBody = await getIssuesClosedViaBody(pr.body);
+      let issuesClosedViaBody = getIssuesClosedViaBody(pr.body);
 
       debug(
         JSON.stringify({ pr: pr.number, linkedIssues, issuesClosedViaBody })
@@ -396,78 +382,19 @@ async function getIssuesLinkedToPullRequest(
   );
 }
 
-let issueLabelsSchema = z.object({
-  data: z.object({
-    repository: z.object({
-      issue: z.object({
-        number: z.number(),
-        title: z.string(),
-        url: z.string(),
-        labels: z.object({
-          nodes: z.array(
-            z.object({
-              name: z.string(),
-            })
-          ),
-        }),
-      }),
-    }),
-  }),
-});
-
-async function getIssueLabels(number: string): Promise<Array<string>> {
-  let gql = String.raw;
-
-  let query = gql`
-    query ($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) {
-        issue(number: $number) {
-          number
-          title
-          url
-          labels(first: 25) {
-            nodes {
-              name
-            }
-          }
-        }
-      }
-    }
-  `;
-
-  let [owner, repo] = GITHUB_REPOSITORY.split("/");
-  let result = await execCmd(
+async function getIssueLabels(issue: number) {
+  let { stdout } = await execCmd(
     "gh",
     "api",
-    "graphql",
-    "--field",
-    `owner=${owner}`,
-    "--field",
-    `repo=${repo}`,
-    "--field",
-    `number=${number}`,
-    "--raw-field",
-    `query=${trimNewlines(query)}`
+    "--paginate",
+    "--slurp",
+    `repos/${GITHUB_REPOSITORY}/issues/${issue}/labels?per_page=100`
   );
-
-  if (result.stderr) {
-    core.error(result.stderr);
-    throw new Error(result.stderr);
-  }
-
-  debug(result.stdout);
-
-  let parsed = JSON.parse(result.stdout);
-
-  let valid = issueLabelsSchema.safeParse(parsed);
-
-  if (!valid.success) {
-    core.error(`Unexpected result from graphql query`);
-    core.error(JSON.stringify(valid.error));
-    throw new Error(`Unexpected result from graphql query`);
-  }
-
-  return valid.data.data.repository.issue.labels.nodes.map((node) => node.name);
+  let pages = z
+    .array(z.array(z.object({ name: z.string() })))
+    .nonempty()
+    .parse(JSON.parse(stdout));
+  return pages.flat().map((label) => label.name);
 }
 
 main().then(
