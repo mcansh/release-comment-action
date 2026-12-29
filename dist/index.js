@@ -11062,17 +11062,30 @@ exports.NEVER = parseUtil_1.INVALID;
 
 /***/ }),
 
+/***/ 3265:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.execCmd = void 0;
+const execa_1 = __nccwpck_require__(5601);
+async function execCmd(command, ..._args) {
+    let args = _args.filter((arg) => arg.length > 0);
+    console.debug(`> ${command} ${args.join(" ")}`);
+    let result = await (0, execa_1.execa)(command, args);
+    return result;
+}
+exports.execCmd = execCmd;
+
+
+/***/ }),
+
 /***/ 474:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
-// 1. get all remix@ and v0.0.0-nightly-* tags sorted by creation date
-// 2. get all commits between current and last tag that changed ./packages using `git`
-// 3. check if commit is a PR and get the number,title,body using `gh`
-// 4. get issues that are linked in the PR using `gh api`
-// 5. comment on PRs and issues with the release version using `gh issue comment` and `gh pr comment`
-// 6. close issues that are referenced in the PRs using `gh issue close`
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
     var desc = Object.getOwnPropertyDescriptor(m, k);
@@ -11101,10 +11114,11 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(7733));
-const execa_1 = __nccwpck_require__(5601);
 const semver_1 = __importDefault(__nccwpck_require__(1228));
 const trim_newlines_1 = __nccwpck_require__(8646);
 const zod_1 = __nccwpck_require__(9303);
+const exec_1 = __nccwpck_require__(3265);
+const tags_1 = __nccwpck_require__(2404);
 /*
 To run locally, you can provide inputs with `INPUT_` prefixes:
 
@@ -11115,8 +11129,9 @@ INPUT_GITHUB_REPOSITORY="remix-run/react-router" \
 INPUT_INCLUDE_NIGHTLY="false" \
 INPUT_ISSUE_LABELS_TO_REMOVE="awaiting release" \
 INPUT_ISSUE_LABELS_TO_KEEP_OPEN="🗺️Roadmap" \
-node ../release-comment-action/src/index.ts
+node ../release-comment-action/dist/index.js
 */
+let PACKAGES = core.getInput("PACKAGES");
 let PACKAGE_NAME = core.getInput("PACKAGE_NAME");
 let DIRECTORY_TO_CHECK = core.getInput("DIRECTORY_TO_CHECK");
 let DRY_RUN = core.getBooleanInput("DRY_RUN");
@@ -11125,138 +11140,104 @@ let INCLUDE_NIGHTLY = core.getBooleanInput("INCLUDE_NIGHTLY");
 let PR_LABELS_TO_REMOVE = core.getInput("PR_LABELS_TO_REMOVE");
 let ISSUE_LABELS_TO_REMOVE = core.getInput("ISSUE_LABELS_TO_REMOVE");
 let ISSUE_LABELS_TO_KEEP_OPEN = core.getInput("ISSUE_LABELS_TO_KEEP_OPEN");
-// in order to use the `gh` cli that's provided, we need to set the GH_TOKEN
-// env variable to the value of the GH_TOKEN input
-// not sure if i like it as an input vs having a user have it set in their env
-// but at least we can set a default this way...
-// doing it the other way would be as follows
-/**
-  - name: 📝 Comment on issues
-    uses: remix-run/release-comment-action
-    env:
-      GH_TOKEN: ${{ github.token }}
-    with:
-      PACKAGE_TAGS_TO_FOLLOW: remix
- */
 process.env.GH_TOKEN = core.getInput("GH_TOKEN", { required: !DRY_RUN });
-if (!PACKAGE_NAME) {
-    core.warning("`PACKAGE_NAME` is not set, we'll get all tags");
+let debug = console.debug;
+async function getTargets() {
+    if (!PACKAGES) {
+        if (!PACKAGE_NAME)
+            core.warning("`PACKAGE_NAME` is not set, we'll get all tags");
+        return [
+            {
+                name: PACKAGE_NAME,
+                directory: DIRECTORY_TO_CHECK,
+                currentTag: undefined,
+            },
+        ];
+    }
+    if (PACKAGE_NAME)
+        throw new Error("Use either PACKAGES or PACKAGE_NAME");
+    let packages = zod_1.z
+        .record(zod_1.z.string().trim().min(1), zod_1.z.string().trim().min(1))
+        .parse(JSON.parse(PACKAGES));
+    if (!Object.keys(packages).length)
+        throw new Error("PACKAGES must map package names to directories");
+    let { stdout } = await (0, exec_1.execCmd)("git", "tag", "--points-at", "HEAD");
+    let tags = stdout.split("\n");
+    return Object.entries(packages).flatMap(([name, directory]) => {
+        let matches = tags.filter((tag) => tag.startsWith(name + "@") && semver_1.default.valid(tag.slice(name.length + 1)));
+        if (matches.length > 1)
+            throw new Error(`Multiple release tags for ${name} at HEAD`);
+        return matches.map((currentTag) => ({ name, directory, currentTag }));
+    });
 }
-function debug(message) {
-    console.debug(message);
+function addReleases(groups, key, releases) {
+    let group = groups.get(key) ?? new Set();
+    for (let release of releases)
+        group.add(release);
+    groups.set(key, group);
 }
 async function main() {
-    let { latest, previous, isStable } = await findBoundingTags();
-    // Find the git comments between the tags
-    let gitCommits = await getCommits(previous, latest);
-    // Find any PRs associated with those commits
-    let prs = await findMergedPRs(gitCommits);
-    let plural = prs.length > 1 ? "s" : "";
-    debug(`> found ${prs.length} merged PR${plural} that changed ${DIRECTORY_TO_CHECK}`);
-    // Comment on PRs + comment on/close linked issues
-    for (let pr of prs) {
-        await commentOnPrAndLinkedIssues(pr, latest, isStable);
+    let commits = new Map();
+    for (let { name, directory, currentTag } of await getTargets()) {
+        let { latest, previous, isStable } = await (0, tags_1.findBoundingTags)(name, !currentTag && INCLUDE_NIGHTLY, currentTag);
+        let release = { version: currentTag ?? latest.clean, isStable };
+        for (let commit of await getCommits(previous, latest, directory)) {
+            addReleases(commits, commit, [release]);
+        }
+    }
+    let pulls = new Map();
+    let issues = new Map();
+    for (let pr of await findMergedPRs([...commits.keys()])) {
+        let releases = commits.get(pr.commit);
+        addReleases(pulls, pr.number, releases);
+        for (let issue of pr.issues)
+            addReleases(issues, issue, releases);
+    }
+    for (let [number, releases] of pulls) {
+        await commentOnPr(number, [...releases]);
+    }
+    for (let [number, releases] of issues) {
+        await commentOnIssue(number, [...releases]);
     }
 }
-async function findBoundingTags() {
-    // Determine the tags making up the delta from the prior release to this release
-    let gitTagsResult = await execCmd("git", "tag", "-l", PACKAGE_NAME ? `${PACKAGE_NAME}@*` : "", PACKAGE_NAME && INCLUDE_NIGHTLY ? "v0.0.0-nightly-*" : "", "--sort", "-creatordate", "--format", "%(refname:strip=2)");
-    if (gitTagsResult.stderr) {
-        core.error(gitTagsResult.stderr);
-        throw new Error(gitTagsResult.stderr);
+function releaseComment(releases, subject) {
+    let versions = releases.map(({ version }) => "`" + version + "`").join(", ");
+    if (PACKAGES) {
+        return `We just published ${versions}. This ${subject} is included in ${releases.length === 1 ? "this release" : "these releases"}.`;
     }
-    let packageRegex = PACKAGE_NAME ? new RegExp(`^${PACKAGE_NAME}@`) : null;
-    let gitTags = gitTagsResult.stdout.split("\n").map((tag) => {
-        let clean = packageRegex ? tag.replace(packageRegex, "") : tag;
-        return { raw: tag, clean };
-    });
-    let [latest, previous] = gitTags;
-    let isStable = semver_1.default.prerelease(latest.clean) === null;
-    let isNightly = latest.clean.startsWith("v0.0.0-nightly-");
-    let isPreRelease = !isStable && !isNightly;
-    // if prerelease && pre.0 OR stable, then we need to get the previous stable version
-    // if pre.x, then we need to get the previous pre.x version
-    if (isPreRelease) {
-        debug(`pre-release: ${latest.clean}`);
-        let preRelease = semver_1.default.prerelease(latest.clean);
-        if (!preRelease || typeof preRelease[1] !== "number") {
-            core.error("Unable to parse prerelease");
-            throw new Error("Unable to parse prerelease");
-        }
-        if (preRelease.join(".") === "pre.0") {
-            // pre.0 - compare against the prior stable release
-            previous = findPreviousStableRelease(latest, gitTags);
-            debug(`prior stable: ${previous.clean}`);
-        }
-        else {
-            // >=pre.1 - compare against the prior prerelease
-            let priorTag = latest.raw.replace(preRelease.join("."), [preRelease[0], preRelease[1] - 1].join(".") // pre.N-1`
-            );
-            let priorPreRelease = gitTags.find((tag) => tag.raw === priorTag);
-            if (priorPreRelease) {
-                previous = priorPreRelease;
-            }
-            else {
-                let err = `Unable to find prior prerelease tag ${priorTag}`;
-                core.error(err);
-                throw new Error(err);
-            }
-            debug(`prior pre-release: ${previous.clean}`);
-        }
-    }
-    else if (isStable) {
-        // stable - compare against the prior prerelease
-        debug(`stable: ${latest.clean}`);
-        previous = findPreviousStableRelease(latest, gitTags);
-        debug(`prior stable: ${previous.clean}`);
-    }
-    else {
-        // nightly - compare against the prior tag which is already in `previous`
-        debug(`nightly: ${latest.clean}`);
-    }
-    debug(JSON.stringify({ latest, previous, isPreRelease, isStable, isNightly }));
-    return { previous, latest, isStable };
+    let verb = subject === "pull request" ? "includes" : "involves";
+    return `🤖 Hello there,\n\nWe just published version ${versions} which ${verb} this ${subject}. If you'd like to take it for a test run please try it out and let us know what you think!\n\nThanks!`;
 }
-async function getCommits(from, to) {
-    let gitCommitsResult = await execCmd("git", "log", "--pretty=format:%H", `${from.raw}...${to.raw}`, DIRECTORY_TO_CHECK);
+async function getCommits(from, to, directory) {
+    let gitCommitsResult = await (0, exec_1.execCmd)("git", "log", "--pretty=format:%H", `${from.raw}...${to.raw}`, "--", directory);
     if (gitCommitsResult.stderr) {
         core.error(gitCommitsResult.stderr);
         throw new Error(gitCommitsResult.stderr);
     }
     if (gitCommitsResult.stdout.trim() === "") {
+        if (PACKAGES)
+            return [];
         throw new Error("No commits found between tags");
     }
     let gitCommits = gitCommitsResult.stdout.split("\n");
     debug(`> commitCount: ${gitCommits.length}`);
     return gitCommits;
 }
-async function commentOnPrAndLinkedIssues(pr, latest, isStable) {
-    let prComment = `🤖 Hello there,\n\nWe just published version \`${latest.clean}\` which includes this pull request. If you'd like to take it for a test run please try it out and let us know what you think!\n\nThanks!`;
-    let promises = [];
-    debug(`\nPR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr.number}`);
+async function commentOnPr(number, releases) {
+    let prComment = releaseComment(releases, "pull request");
+    debug(`\nPR: https://github.com/${GITHUB_REPOSITORY}/pull/${number}`);
     if (DRY_RUN) {
-        debug(`[dry-run] would comment on PR #${pr.number}`);
+        debug(`[dry-run] would comment on PR #${number}: ${prComment}`);
+        return;
     }
-    else {
-        // Comment on PR
-        promises.push(execCmd("gh", "pr", "comment", String(pr.number), "--body", prComment));
-        // Remove PR labels for stable releases
-        if (PR_LABELS_TO_REMOVE && isStable) {
-            promises.push(execCmd("gh", "pr", "edit", String(pr.number), "--remove-label", PR_LABELS_TO_REMOVE));
-        }
-    }
-    for (let issue of pr.issues) {
-        promises.push(commentOnIssue(issue, latest, isStable));
-    }
-    let results = await Promise.allSettled(promises);
-    let failures = results.filter((result) => result.status === "rejected");
-    if (failures.length > 0) {
-        core.error(`the following commands failed: ${JSON.stringify(failures)}`);
-        throw new Error("failed to comment on PRs and issues");
+    await (0, exec_1.execCmd)("gh", "pr", "comment", String(number), "--body", prComment);
+    if (PR_LABELS_TO_REMOVE && releases.some((release) => release.isStable)) {
+        await (0, exec_1.execCmd)("gh", "pr", "edit", String(number), "--remove-label", PR_LABELS_TO_REMOVE);
     }
 }
-async function commentOnIssue(issue, latest, isStable) {
-    let issueComment = `🤖 Hello there,\n\nWe just published version \`${latest.clean}\` which involves this issue. If you'd like to take it for a test run please try it out and let us know what you think!\n\nThanks!`;
+async function commentOnIssue(issue, releases) {
+    let issueComment = releaseComment(releases, "issue");
+    let isStable = releases.some((release) => release.isStable);
     debug(`Issue: https://github.com/${GITHUB_REPOSITORY}/issues/${issue}`);
     let shouldClose = true;
     if (ISSUE_LABELS_TO_KEEP_OPEN) {
@@ -11270,7 +11251,7 @@ async function commentOnIssue(issue, latest, isStable) {
         }
     }
     if (DRY_RUN) {
-        debug(`[dry-run] would comment on issue #${issue}`);
+        debug(`[dry-run] would comment on issue #${issue}: ${issueComment}`);
         if (shouldClose) {
             debug(`[dry-run] would close issue #${issue}`);
         }
@@ -11280,38 +11261,19 @@ async function commentOnIssue(issue, latest, isStable) {
     }
     else {
         // Comment on linked issue
-        await execCmd("gh", "issue", "comment", String(issue), "--body", issueComment);
+        await (0, exec_1.execCmd)("gh", "issue", "comment", String(issue), "--body", issueComment);
         // Close linked issue
         if (shouldClose) {
-            await execCmd("gh", "issue", "close", String(issue));
+            await (0, exec_1.execCmd)("gh", "issue", "close", String(issue));
         }
         else {
             debug(`Skipping close of issue #${issue} due to "${ISSUE_LABELS_TO_KEEP_OPEN}" label`);
         }
         // Remove labels from linked issue
         if (ISSUE_LABELS_TO_REMOVE && isStable) {
-            await execCmd("gh", "issue", "edit", String(issue), "--remove-label", ISSUE_LABELS_TO_REMOVE);
+            await (0, exec_1.execCmd)("gh", "issue", "edit", String(issue), "--remove-label", ISSUE_LABELS_TO_REMOVE);
         }
     }
-}
-function findPreviousStableRelease(tag, gitTags) {
-    let stableTags = getStableTags(gitTags);
-    let expectedMajor = semver_1.default.major(tag.clean);
-    if (semver_1.default.minor(tag.clean) === 0 && semver_1.default.patch(tag.clean) === 0) {
-        expectedMajor -= 1;
-    }
-    let previous = stableTags.find((t) => t.clean !== tag.clean && semver_1.default.major(t.clean) === expectedMajor);
-    if (!previous) {
-        let err = `No previous stable release found for prior major version ${expectedMajor}`;
-        core.error(err);
-        throw new Error(err);
-    }
-    return previous;
-}
-function getStableTags(tags) {
-    return tags.filter((tag) => {
-        return semver_1.default.prerelease(tag.clean) === null;
-    });
 }
 async function getIssuesClosedViaBody(prBody) {
     if (!prBody)
@@ -11343,7 +11305,7 @@ async function findMergedPRs(commits) {
         "chore: update version for release (pre)",
     ];
     let result = await Promise.all(commits.map(async (commit) => {
-        let prResult = await execCmd("gh", "pr", "list", "--search", commit, "--state", "merged", "--json", "number,title,url,body");
+        let prResult = await (0, exec_1.execCmd)("gh", "pr", "list", "--search", commit, "--state", "merged", "--json", "number,title,url,body");
         if (prResult.stderr) {
             core.error(prResult.stderr);
             throw new Error(prResult.stderr);
@@ -11363,6 +11325,7 @@ async function findMergedPRs(commits) {
         debug(JSON.stringify({ pr: pr.number, linkedIssues, issuesClosedViaBody }));
         let uniqueIssues = new Set([...linkedIssues, ...issuesClosedViaBody]);
         return {
+            commit,
             number: pr.number,
             issues: [...uniqueIssues],
         };
@@ -11401,7 +11364,7 @@ async function getIssuesLinkedToPullRequest(prHtmlUrl) {
       }
     }
   `;
-    let result = await execCmd("gh", "api", "graphql", "--paginate", "--field", `prHtmlUrl=${prHtmlUrl}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
+    let result = await (0, exec_1.execCmd)("gh", "api", "graphql", "--paginate", "--field", `prHtmlUrl=${prHtmlUrl}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
     if (result.stderr) {
         core.error(result.stderr);
         throw new Error(result.stderr);
@@ -11451,7 +11414,7 @@ async function getIssueLabels(number) {
     }
   `;
     let [owner, repo] = GITHUB_REPOSITORY.split("/");
-    let result = await execCmd("gh", "api", "graphql", "--field", `owner=${owner}`, "--field", `repo=${repo}`, "--field", `number=${number}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
+    let result = await (0, exec_1.execCmd)("gh", "api", "graphql", "--field", `owner=${owner}`, "--field", `repo=${repo}`, "--field", `number=${number}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
     if (result.stderr) {
         core.error(result.stderr);
         throw new Error(result.stderr);
@@ -11466,17 +11429,92 @@ async function getIssueLabels(number) {
     }
     return valid.data.data.repository.issue.labels.nodes.map((node) => node.name);
 }
-async function execCmd(command, ..._args) {
-    let args = _args.filter((arg) => arg.length > 0);
-    debug(`> ${command} ${args.join(" ")}`);
-    let result = await (0, execa_1.execa)(command, args);
-    return result;
-}
 main().then(() => {
     process.exit(0);
 }, (error) => {
     core.setFailed(`Action failed with error ${error}`);
 });
+
+
+/***/ }),
+
+/***/ 2404:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.findBoundingTags = void 0;
+const semver_1 = __importDefault(__nccwpck_require__(1228));
+const exec_1 = __nccwpck_require__(3265);
+async function findBoundingTags(packageName, includeNightly, currentTag) {
+    let prefix = packageName ? `${packageName}@` : "";
+    let nightly = "v0.0.0-nightly-";
+    let { stdout, stderr } = await (0, exec_1.execCmd)("git", "tag", "--list", currentTag ? "--merged=HEAD" : "", "--sort=-creatordate", "--", `${prefix}*`, packageName && includeNightly ? `${nightly}*` : "");
+    if (stderr)
+        throw new Error(stderr);
+    let tags = [];
+    for (let raw of stdout.split("\n")) {
+        if (raw.startsWith(prefix)) {
+            tags.push({ raw, clean: raw.slice(prefix.length) });
+        }
+        else if (includeNightly && raw.startsWith(nightly)) {
+            tags.push({ raw, clean: raw });
+        }
+    }
+    let latest = currentTag
+        ? tags.find((tag) => tag.raw === currentTag)
+        : tags[0];
+    if (!latest || !semver_1.default.valid(latest.clean)) {
+        throw new Error(`No valid release tag found for ${currentTag || packageName || "this repository"}`);
+    }
+    let previous = tags[1];
+    if (currentTag) {
+        let version = latest.clean;
+        tags = tags
+            .filter((tag) => semver_1.default.valid(tag.clean) && semver_1.default.lt(tag.clean, version))
+            .sort((a, b) => semver_1.default.rcompare(a.clean, b.clean));
+        previous = tags[0];
+    }
+    let prerelease = semver_1.default.prerelease(latest.clean);
+    let isStable = prerelease === null;
+    if (isStable || prerelease?.join(".") === "pre.0") {
+        previous = findPreviousStableRelease(latest, tags);
+    }
+    else if (prerelease && !latest.clean.startsWith(nightly)) {
+        if (typeof prerelease[1] !== "number") {
+            throw new Error(`Unable to parse prerelease ${latest.raw}`);
+        }
+        let priorTag = prefix +
+            latest.clean.replace(`-${prerelease.join(".")}`, `-${prerelease[0]}.${prerelease[1] - 1}`);
+        let prior = tags.find((tag) => tag.raw === priorTag);
+        if (!prior) {
+            throw new Error(`Unable to find prior prerelease tag ${priorTag}`);
+        }
+        previous = prior;
+    }
+    if (!previous)
+        throw new Error(`No previous tag found for ${latest.raw}`);
+    console.debug(JSON.stringify({ latest, previous, isStable }));
+    return { previous, latest, isStable };
+}
+exports.findBoundingTags = findBoundingTags;
+function findPreviousStableRelease(latest, tags) {
+    let expectedMajor = semver_1.default.major(latest.clean);
+    if (semver_1.default.minor(latest.clean) === 0 && semver_1.default.patch(latest.clean) === 0) {
+        expectedMajor -= 1;
+    }
+    let previous = tags.find((tag) => tag.raw !== latest.raw &&
+        semver_1.default.prerelease(tag.clean) === null &&
+        semver_1.default.major(tag.clean) === expectedMajor);
+    if (!previous) {
+        throw new Error(`No previous stable release found for ${latest.raw} in major version ${expectedMajor}`);
+    }
+    return previous;
+}
 
 
 /***/ }),

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+action="$PWD/dist/index.js"
+repo=$(mktemp -d)
+trap 'rm -rf "$repo"' EXIT
+cd "$repo"
+export GIT_CONFIG_GLOBAL=/dev/null
+git init -q
+git config user.email test@example.com
+git config user.name Test
+git config commit.gpgsign false
+
+cat > gh <<'GH'
+#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  "pr list")
+    number=$(git log -1 --format=%s "$4")
+    echo "[{\"number\":$number,\"title\":\"change\",\"url\":\"test\",\"body\":\"Fixes #42\"}]"
+    ;;
+  "api graphql")
+    echo '{"data":{"resource":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}'
+    ;;
+  *) echo "$*" | head -n 3 | tr '\n' ' ' >> calls; echo >> calls ;;
+esac
+GH
+chmod +x gh
+export PATH="$repo:$PATH"
+export INPUT_GH_TOKEN=test INPUT_DRY_RUN=false INPUT_INCLUDE_NIGHTLY=true
+export INPUT_PACKAGES='{"@demo/core":"core","cli":"cli","other":"other","empty":"empty"}'
+export INPUT_PR_LABELS_TO_REMOVE=pending
+mkdir core cli other empty
+change() {
+  local number=$1
+  shift
+  for package in "$@"; do echo "$number" >> "$package/file"; done
+  git add core cli other empty
+  GIT_COMMITTER_DATE="2024-01-01T00:00:0${number}Z" git commit -qm "$number"
+}
+
+change 1 core cli other empty
+git tag @demo/core@1.0.0
+git tag other@2.0.0
+git tag empty@1.0.0
+change 2 core cli
+git tag cli@4.0.0
+change 3 cli
+change 4 other
+change 5 core cli
+git tag @demo/core@1.1.0
+git tag cli@4.1.0-pre.0
+git tag empty@1.0.1
+git tag v0.0.0-nightly-123
+node "$action"
+
+grep -q '^pr comment 2 .*`@demo/core@1.1.0`[.] This' calls
+grep -q '^pr comment 3 .*`cli@4.1.0-pre.0`[.] This' calls
+grep -q '^pr comment 5 .*`@demo/core@1.1.0`, `cli@4.1.0-pre.0`' calls
+grep -q '^issue comment 42 .*@demo/core@1.1.0.*cli@4.1.0-pre.0' calls
+test "$(grep -c '^pr comment' calls)" = 3
+test "$(grep -c '^pr edit' calls)" = 2
+test "$(grep -c '^issue comment' calls)" = 1
+test "$(grep -c '^issue close' calls)" = 1
+
+: > calls
+change 6 other
+node "$action"
+test ! -s calls
+
+INPUT_PACKAGES='' INPUT_PACKAGE_NAME=@demo/core INPUT_DIRECTORY_TO_CHECK=core INPUT_INCLUDE_NIGHTLY=false node "$action"
+grep -q 'published version `1.1.0`' calls
+
+: > calls
+git tag other@2.0.1
+git tag cli@4.1.1
+if INPUT_PACKAGE_NAME=cli node "$action" > result; then exit 1; fi
+grep -q 'Use either PACKAGES or PACKAGE_NAME' result
+git tag other@2.0.2
+if node "$action" > result; then exit 1; fi
+grep -q 'Multiple release tags for other' result
+test ! -s calls
+
+change 7 other
+git tag new@1.0.0
+git tag other@2.0.3
+if INPUT_PACKAGES='{"other":"other","new":"new"}' node "$action" > result; then exit 1; fi
+grep -q 'No previous stable release found for new@1.0.0' result
+test ! -s calls
