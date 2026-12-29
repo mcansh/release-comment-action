@@ -1,29 +1,10 @@
 # release-comment-action
 
-A GitHub Action to automatically comment on Pull Requests and related issues about a release. Used by [Remix][remix] and [React Router][react_router].
+Announce releases on merged pull requests and their linked issues.
 
 ## Usage
 
-Basic usage can be enabled simply by using the following.
-
-```yaml
-- name: 📝 Comment on related issues and pull requests
-  uses: remix-run/release-comment-action@0.4.1
-```
-
-To follow only `remix@<version>` tags and commits that affect `./packages`, set `PACKAGE_NAME` and `DIRECTORY_TO_CHECK`.
-
-```yaml
-- name: 📝 Comment on related issues and pull requests
-  uses: remix-run/release-comment-action@0.4.1
-  with:
-    DIRECTORY_TO_CHECK: "./packages"
-    PACKAGE_NAME: "remix"
-```
-
-### Independently versioned packages
-
-Run the action once per release commit after pushing all package tags. Check out the release commit with full history and tags. Replace `<ref>` with a revision that includes `PACKAGES`.
+Check out the release commit with complete history. Replace `<ref>` with a revision of the action that includes the inputs you use. Preview the results before enabling writes.
 
 ```yaml
 - uses: actions/checkout@v4
@@ -31,6 +12,22 @@ Run the action once per release commit after pushing all package tags. Check out
     fetch-depth: 0
 - uses: remix-run/release-comment-action@<ref>
   with:
+    DRY_RUN: "true"
+```
+
+For a single package, add `PACKAGE_NAME: "remix"` and `DIRECTORY_TO_CHECK: "./packages"` under `with`. This selects `remix@<version>` tags and commits that affect `./packages`.
+
+### Independently versioned packages
+
+Run the action once per release commit after pushing all package tags.
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: remix-run/release-comment-action@<ref>
+  with:
+    DRY_RUN: "true"
     PACKAGES: |
       {
         "@demo/core": "packages/core",
@@ -50,19 +47,6 @@ With a single package, the action uses the triggering tag or a matching tag on `
 
 The action checks commits reachable from the release tag that the previous tag does not include. Stable releases compare against the highest earlier stable version in the same major. A new major such as `2.0.0` compares against the previous major. The first prerelease in a channel, such as `2.0.0-rc.0`, uses the same stable baseline. Later numbered prereleases require the preceding number in that channel. Nightly releases compare against the previous matching tag.
 
-### Options
-
-| Option             | Required | Default                  |
-| ------------------ | -------- | ------------------------ |
-| GH_TOKEN           | n        | ${{ github.token }}      |
-| GITHUB_REPOSITORY  | n        | ${{ github.repository }} |
-| DIRECTORY_TO_CHECK | n        | ./                       |
-| PACKAGES           | n        |                          |
-| PACKAGE_NAME       | n        |                          |
-
-[remix]: https://github.com/remix-run/remix
-[react_router]: https://github.com/remix-run/react-router
-
 ### Issue closure
 
 The action reads GitHub's closing references and local references such as `Fixes #42` in PR descriptions. Use `ISSUE_LABELS_TO_KEEP_OPEN` to specify a single label, such as `Roadmap`. The action checks every page of labels, ignores case, and leaves the issue open if the lookup fails.
@@ -78,3 +62,26 @@ Set `DRY_RUN: "true"` to see the comments, issue closures, and label removals wi
 Each comment includes a hidden marker for the sorted release tags. On a rerun, the action searches earlier comments by the same GitHub account. It skips existing announcements, closed issues, and labels already removed. A retry can finish a failed closure without posting another comment.
 
 Keep the same GitHub identity and serialize runs for the same release. Concurrent jobs can both see an empty comment history. Older comments without markers do not count as announcements.
+
+### Inputs
+
+| Input                       | Default                    | Purpose                                                   |
+| --------------------------- | -------------------------- | --------------------------------------------------------- |
+| `GH_TOKEN`                  | `${{ github.token }}`      | Authenticate GitHub CLI requests                          |
+| `GITHUB_REPOSITORY`         | `${{ github.repository }}` | Target repository in `owner/repo` format                  |
+| `DIRECTORY_TO_CHECK`        | `./`                       | Limit changes to one directory                            |
+| `PACKAGE_NAME`              | Unset                      | Select a single package's tags                            |
+| `PACKAGES`                  | Unset                      | Map package names to directories as JSON                  |
+| `INCLUDE_NIGHTLY`           | `true`                     | Include global nightly tags outside multi-package mode    |
+| `DRY_RUN`                   | `false`                    | Preview writes                                            |
+| `PR_LABELS_TO_REMOVE`       | Unset                      | Comma-separated PR labels to remove on stable releases    |
+| `ISSUE_LABELS_TO_REMOVE`    | Unset                      | Comma-separated issue labels to remove on stable releases |
+| `ISSUE_LABELS_TO_KEEP_OPEN` | Unset                      | Single label that prevents automatic closure              |
+
+## Development
+
+1. Run `pnpm install --frozen-lockfile` to install dependencies.
+2. Run `pnpm test` to build and test the action.
+3. Commit the updated `dist` files with your source changes.
+
+CI checks types, lint, formatting, tests, and the committed bundle on pull requests and pushes to `main`. It never pushes changes.
