@@ -72,3 +72,9 @@ The action searches for merged PRs in batches of up to eight commits per GitHub 
 ### Preview the plan
 
 Set `DRY_RUN: "true"` to see the comments, issue closures, and label removals without writing to GitHub. The action plans all targets before the first write. It orders package versions by tag and processes each PR or issue once per run. Give the job read access to contents, issues, and pull requests for previews. Live runs also need write access to issues and pull requests.
+
+### Retry a release
+
+Each comment includes a hidden marker for the sorted release tags. On a rerun, the action searches earlier comments by the same GitHub account. It skips existing announcements, closed issues, and labels already removed. A retry can finish a failed closure without posting another comment.
+
+Keep the same GitHub identity and serialize runs for the same release. Concurrent jobs can both see an empty comment history. Older comments without markers do not count as announcements.

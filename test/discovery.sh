@@ -2,6 +2,7 @@
 set -euo pipefail
 
 action="$PWD/dist/index.js"
+export HISTORY_FIXTURE="$PWD/test/history.cjs"
 repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
@@ -24,6 +25,7 @@ let assert = require("node:assert/strict");
 let args = process.argv.slice(2);
 assert.deepEqual(args.slice(0, 2), ["api", "graphql"]);
 let query = args.find(arg => arg.startsWith("query="));
+if (query.includes("viewerDidAuthor")) { require(process.env.HISTORY_FIXTURE); process.exit(0); }
 let page = (nodes, endCursor = null) => ({
   nodes, pageInfo: {hasNextPage: !!endCursor, endCursor}
 });

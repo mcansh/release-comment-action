@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { execCmd } from "./exec";
+import { graphql } from "./graphql";
 import { getIssuesClosedViaBody } from "./references";
 
 let pageInfo = z.object({
@@ -28,20 +28,6 @@ let pullPage = z.object({
 
 let issueFields = `nodes { number repository { nameWithOwner } }
   pageInfo { hasNextPage endCursor }`;
-
-async function graphql<T extends object>(fields: string, schema: z.ZodType<T>) {
-  let { stdout } = await execCmd(
-    "gh",
-    "api",
-    "graphql",
-    "--raw-field",
-    `query=query { ${fields} }`
-  );
-  let response = z
-    .object({ data: z.unknown(), errors: z.never().optional() })
-    .parse(JSON.parse(stdout));
-  return schema.parse(response.data);
-}
 
 function nextCursor({ hasNextPage, endCursor }: z.infer<typeof pageInfo>) {
   if (!hasNextPage) return null;

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 action="$PWD/dist/index.js"
+export HISTORY_FIXTURE="$PWD/test/history.cjs"
 repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
@@ -15,6 +16,7 @@ git config commit.gpgsign false
 cat > gh <<'GH'
 #!/usr/bin/env bash
 set -eu
+if [[ "$*" == *viewerDidAuthor* ]]; then exec node "$HISTORY_FIXTURE" "$@"; fi
 case "$1 $2" in
   "api graphql")
     node - "$*" <<'JS'
@@ -28,7 +30,15 @@ for (let [, alias, sha] of process.argv[2].matchAll(/(c\d+): search\(query: "rep
 console.log(JSON.stringify({data}));
 JS
     ;;
-  *) echo "$*" | head -n 3 | tr '\n' ' ' >> calls; echo >> calls ;;
+  *)
+    if [[ -n "${RETRY:-}" ]]; then
+      case "$2" in
+        comment) printf '%s' "$5" > "body-$3" ;;
+        close) if [[ "$RETRY" == fail ]]; then exit 1; fi; touch "closed-$3" ;;
+        edit) touch "removed-$3" ;;
+      esac
+    fi
+    echo "$*" | head -n 3 | tr '\n' ' ' >> calls; echo >> calls ;;
 esac
 GH
 chmod +x gh
@@ -69,7 +79,20 @@ test "$(grep -c '^pr edit' calls)" = 2
 test "$(grep -c '^issue comment' calls)" = 1
 test "$(grep -c '^issue close' calls)" = 1
 
+export RETRY=fail
 : > calls
+if node "$action" > result; then exit 1; fi
+test "$(grep -c ' comment ' calls)" = 4
+test ! -e closed-42
+: > calls
+RETRY=resume INPUT_PACKAGES='{"cli":"cli","@demo/core":"core"}' node "$action"
+test "$(wc -l < calls)" -eq 1
+grep -q '^issue close 42' calls
+: > calls
+RETRY=resume node "$action"
+test ! -s calls
+unset RETRY
+
 change 6 other
 node "$action"
 test ! -s calls
