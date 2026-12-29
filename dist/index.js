@@ -11062,6 +11062,134 @@ exports.NEVER = parseUtil_1.INVALID;
 
 /***/ }),
 
+/***/ 3935:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.findMergedPRs = void 0;
+const zod_1 = __nccwpck_require__(9303);
+const exec_1 = __nccwpck_require__(3265);
+const references_1 = __nccwpck_require__(2198);
+let pageInfo = zod_1.z.object({
+    hasNextPage: zod_1.z.boolean(),
+    endCursor: zod_1.z.string().nullable(),
+});
+let number = zod_1.z.number().int().positive();
+let issuePage = zod_1.z.object({
+    nodes: zod_1.z.array(zod_1.z.object({ number, repository: zod_1.z.object({ nameWithOwner: zod_1.z.string() }) })),
+    pageInfo,
+});
+let pullPage = zod_1.z.object({
+    nodes: zod_1.z.array(zod_1.z.object({
+        number,
+        title: zod_1.z.string(),
+        body: zod_1.z.string(),
+        closingIssuesReferences: issuePage,
+    })),
+    pageInfo,
+});
+let issueFields = `nodes { number repository { nameWithOwner } }
+  pageInfo { hasNextPage endCursor }`;
+async function graphql(fields, schema) {
+    let { stdout } = await (0, exec_1.execCmd)("gh", "api", "graphql", "--raw-field", `query=query { ${fields} }`);
+    let response = zod_1.z
+        .object({ data: zod_1.z.unknown(), errors: zod_1.z.never().optional() })
+        .parse(JSON.parse(stdout));
+    return schema.parse(response.data);
+}
+function nextCursor({ hasNextPage, endCursor }) {
+    if (!hasNextPage)
+        return null;
+    if (!endCursor)
+        throw new Error("Missing GraphQL cursor for the next page");
+    return endCursor;
+}
+async function linkedIssues(pr, repository) {
+    let issues = new Set((0, references_1.getIssuesClosedViaBody)(pr.body));
+    let page = pr.closingIssuesReferences;
+    while (true) {
+        for (let issue of page.nodes) {
+            if (issue.repository.nameWithOwner.toLowerCase() ===
+                repository.toLowerCase()) {
+                issues.add(issue.number);
+            }
+        }
+        let cursor = nextCursor(page.pageInfo);
+        if (!cursor)
+            return [...issues];
+        let [owner, repo] = repository
+            .split("/")
+            .map((value) => JSON.stringify(value));
+        let after = JSON.stringify(cursor);
+        let data = await graphql(`repository(owner: ${owner}, name: ${repo}) {
+        pullRequest(number: ${pr.number}) {
+          closingIssuesReferences(first: 100, after: ${after}) { ${issueFields} }
+        }
+      }`, zod_1.z.object({
+            repository: zod_1.z.object({
+                pullRequest: zod_1.z.object({ closingIssuesReferences: issuePage }),
+            }),
+        }));
+        page = data.repository.pullRequest.closingIssuesReferences;
+    }
+}
+async function findMergedPRs(commits, repository) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+        throw new Error("GITHUB_REPOSITORY must be owner/repository");
+    }
+    let pending = [
+        ...new Set(commits),
+    ].map((commit) => ({ commit, cursor: null }));
+    let issuesByPr = new Map();
+    let result = new Map();
+    let batchSize = 8;
+    for (let i = 0; i < pending.length;) {
+        let batch = pending.slice(i, i + batchSize);
+        i += batch.length;
+        let fields = batch.map(({ commit, cursor }, index) => {
+            let after = JSON.stringify(cursor);
+            let query = JSON.stringify(`repo:${repository} is:pr is:merged ${commit}`);
+            return `c${index}: search(query: ${query}, type: ISSUE, first: 5, after: ${after}) {
+        nodes { ... on PullRequest {
+          number title body
+          closingIssuesReferences(first: 100) { ${issueFields} }
+        } }
+        pageInfo { hasNextPage endCursor }
+      }`;
+        });
+        let data = await graphql(fields.join("\n"), zod_1.z.record(pullPage));
+        for (let [index, { commit }] of batch.entries()) {
+            let page = data[`c${index}`];
+            if (!page)
+                throw new Error(`Missing GitHub search results for ${commit}`);
+            for (let pr of page.nodes) {
+                if (/^chore: update version for release( \(pre\))?$/i.test(pr.title))
+                    continue;
+                let issues = issuesByPr.get(pr.number);
+                if (!issues) {
+                    issues = await linkedIssues(pr, repository);
+                    issuesByPr.set(pr.number, issues);
+                }
+                result.set(`${commit}:${pr.number}`, {
+                    commit,
+                    number: pr.number,
+                    issues,
+                });
+            }
+            let cursor = nextCursor(page.pageInfo);
+            if (cursor)
+                pending.push({ commit, cursor });
+        }
+    }
+    return [...result.values()];
+}
+exports.findMergedPRs = findMergedPRs;
+
+
+/***/ }),
+
 /***/ 3265:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
@@ -11115,9 +11243,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(7733));
 const semver_1 = __importDefault(__nccwpck_require__(1228));
-const trim_newlines_1 = __nccwpck_require__(8646);
 const zod_1 = __nccwpck_require__(9303);
-const references_1 = __nccwpck_require__(2198);
+const discovery_1 = __nccwpck_require__(3935);
 const exec_1 = __nccwpck_require__(3265);
 const tags_1 = __nccwpck_require__(2404);
 /*
@@ -11197,7 +11324,7 @@ async function main() {
     }
     let pulls = new Map();
     let issues = new Map();
-    for (let pr of await findMergedPRs([...commits.keys()])) {
+    for (let pr of await (0, discovery_1.findMergedPRs)([...commits.keys()], GITHUB_REPOSITORY)) {
         let releases = commits.get(pr.commit);
         addReleases(pulls, pr.number, releases);
         for (let issue of pr.issues)
@@ -11284,92 +11411,6 @@ async function commentOnIssue(issue, releases) {
             await (0, exec_1.execCmd)("gh", "issue", "edit", String(issue), "--remove-label", ISSUE_LABELS_TO_REMOVE);
         }
     }
-}
-let pullRequestResultSchema = zod_1.z.object({
-    number: zod_1.z.number(),
-    title: zod_1.z.string(),
-    url: zod_1.z.string(),
-    body: zod_1.z.string(),
-});
-async function findMergedPRs(commits) {
-    let CHANGESET_PR_TITLES = [
-        "chore: update version for release",
-        "chore: update version for release (pre)",
-    ];
-    let result = await Promise.all(commits.map(async (commit) => {
-        let prResult = await (0, exec_1.execCmd)("gh", "pr", "list", "--search", commit, "--state", "merged", "--json", "number,title,url,body");
-        if (prResult.stderr) {
-            core.error(prResult.stderr);
-            throw new Error(prResult.stderr);
-        }
-        let parsed = JSON.parse(prResult.stdout);
-        if (parsed.length === 0)
-            return;
-        let pr = parsed[0] ? pullRequestResultSchema.parse(parsed[0]) : null;
-        if (!pr)
-            return;
-        if (CHANGESET_PR_TITLES.includes(pr.title.toLowerCase())) {
-            debug(`skipping changeset PR ${pr.number}`);
-            return;
-        }
-        let linkedIssues = await getIssuesLinkedToPullRequest(pr.url);
-        let issuesClosedViaBody = (0, references_1.getIssuesClosedViaBody)(pr.body);
-        debug(JSON.stringify({ pr: pr.number, linkedIssues, issuesClosedViaBody }));
-        let uniqueIssues = new Set([...linkedIssues, ...issuesClosedViaBody]);
-        return {
-            commit,
-            number: pr.number,
-            issues: [...uniqueIssues],
-        };
-    }));
-    return result.filter((pr) => pr != undefined);
-}
-let referencedIssueResultSchema = zod_1.z.object({
-    data: zod_1.z.object({
-        resource: zod_1.z.object({
-            closingIssuesReferences: zod_1.z.object({
-                nodes: zod_1.z.array(zod_1.z.object({ number: zod_1.z.number() })),
-                pageInfo: zod_1.z.object({
-                    hasNextPage: zod_1.z.boolean(),
-                    endCursor: zod_1.z.string().nullable(),
-                }),
-            }),
-        }),
-    }),
-});
-async function getIssuesLinkedToPullRequest(prHtmlUrl) {
-    let gql = String.raw;
-    let query = gql `
-    query ($prHtmlUrl: URI!, $endCursor: String) {
-      resource(url: $prHtmlUrl) {
-        ... on PullRequest {
-          closingIssuesReferences(first: 100, after: $endCursor) {
-            nodes {
-              number
-            }
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
-          }
-        }
-      }
-    }
-  `;
-    let result = await (0, exec_1.execCmd)("gh", "api", "graphql", "--paginate", "--field", `prHtmlUrl=${prHtmlUrl}`, "--raw-field", `query=${(0, trim_newlines_1.trimNewlines)(query)}`);
-    if (result.stderr) {
-        core.error(result.stderr);
-        throw new Error(result.stderr);
-    }
-    debug(result.stdout);
-    let parsed = JSON.parse(result.stdout);
-    let valid = referencedIssueResultSchema.safeParse(parsed);
-    if (!valid.success) {
-        core.error(`Unexpected result from graphql query`);
-        core.error(JSON.stringify(valid.error));
-        throw new Error(`Unexpected result from graphql query`);
-    }
-    return valid.data.data.resource.closingIssuesReferences.nodes.map((node) => node.number);
 }
 async function getIssueLabels(issue) {
     let { stdout } = await (0, exec_1.execCmd)("gh", "api", "--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/issues/${issue}/labels?per_page=100`);
@@ -13168,55 +13209,6 @@ function execaNode(scriptPath, args, options = {}) {
 			shell: false,
 		},
 	);
-}
-
-
-/***/ }),
-
-/***/ 8646:
-/***/ ((__unused_webpack___webpack_module__, __webpack_exports__, __nccwpck_require__) => {
-
-"use strict";
-__nccwpck_require__.r(__webpack_exports__);
-/* harmony export */ __nccwpck_require__.d(__webpack_exports__, {
-/* harmony export */   "trimNewlines": () => (/* binding */ trimNewlines),
-/* harmony export */   "trimNewlinesEnd": () => (/* binding */ trimNewlinesEnd),
-/* harmony export */   "trimNewlinesStart": () => (/* binding */ trimNewlinesStart)
-/* harmony export */ });
-function trimNewlines(string) {
-	let start = 0;
-	let end = string.length;
-
-	while (start < end && (string[start] === '\r' || string[start] === '\n')) {
-		start++;
-	}
-
-	while (end > start && (string[end - 1] === '\r' || string[end - 1] === '\n')) {
-		end--;
-	}
-
-	return (start > 0 || end < string.length) ? string.slice(start, end) : string;
-}
-
-function trimNewlinesStart(string) {
-	const end = string.length;
-	let start = 0;
-
-	while (start < end && (string[start] === '\r' || string[start] === '\n')) {
-		start++;
-	}
-
-	return start > 0 ? string.slice(start, end) : string;
-}
-
-function trimNewlinesEnd(string) {
-	let end = string.length;
-
-	while (end > 0 && (string[end - 1] === '\r' || string[end - 1] === '\n')) {
-		end--;
-	}
-
-	return end < string.length ? string.slice(0, end) : string;
 }
 
 

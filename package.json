@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "pnpm run build && bash test/releases.sh && bash test/issues.sh",
+    "test": "pnpm run build && bash test/releases.sh && bash test/issues.sh && bash test/discovery.sh",
     "build": "ncc build src/index.ts --license licenses.txt",
     "lint": "eslint --cache --fix --ignore-path .eslintignore .",
     "format": "prettier --write --ignore-path .eslintignore ."
@@ -15,7 +15,6 @@
     "@actions/core": "^1.10.0",
     "execa": "^7.1.1",
     "semver": "^7.5.3",
-    "trim-newlines": "^5.0.0",
     "zod": "^3.22.3"
   },
   "devDependencies": {

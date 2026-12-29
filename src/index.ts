@@ -1,9 +1,8 @@
 import * as core from "@actions/core";
 import semver from "semver";
-import { trimNewlines } from "trim-newlines";
 import { z } from "zod";
 
-import { getIssuesClosedViaBody } from "./references";
+import { findMergedPRs } from "./discovery";
 import { execCmd } from "./exec";
 import { findBoundingTags, type Tag } from "./tags";
 
@@ -111,7 +110,7 @@ async function main() {
 
   let pulls = new Map<number, Set<Release>>();
   let issues = new Map<number, Set<Release>>();
-  for (let pr of await findMergedPRs([...commits.keys()])) {
+  for (let pr of await findMergedPRs([...commits.keys()], GITHUB_REPOSITORY)) {
     let releases = commits.get(pr.commit)!;
     addReleases(pulls, pr.number, releases);
     for (let issue of pr.issues) addReleases(issues, issue, releases);
@@ -254,145 +253,6 @@ async function commentOnIssue(issue: number, releases: Release[]) {
       );
     }
   }
-}
-
-type MergedPR = {
-  commit: string;
-  number: number;
-  issues: Array<number>;
-};
-
-let pullRequestResultSchema = z.object({
-  number: z.number(),
-  title: z.string(),
-  url: z.string(),
-  body: z.string(),
-});
-
-async function findMergedPRs(commits: Array<string>): Promise<MergedPR[]> {
-  let CHANGESET_PR_TITLES = [
-    "chore: update version for release",
-    "chore: update version for release (pre)",
-  ];
-  let result = await Promise.all(
-    commits.map(async (commit) => {
-      let prResult = await execCmd(
-        "gh",
-        "pr",
-        "list",
-        "--search",
-        commit,
-        "--state",
-        "merged",
-        "--json",
-        "number,title,url,body"
-      );
-
-      if (prResult.stderr) {
-        core.error(prResult.stderr);
-        throw new Error(prResult.stderr);
-      }
-      let parsed = JSON.parse(prResult.stdout);
-
-      if (parsed.length === 0) return;
-
-      let pr = parsed[0] ? pullRequestResultSchema.parse(parsed[0]) : null;
-
-      if (!pr) return;
-
-      if (CHANGESET_PR_TITLES.includes(pr.title.toLowerCase())) {
-        debug(`skipping changeset PR ${pr.number}`);
-        return;
-      }
-
-      let linkedIssues = await getIssuesLinkedToPullRequest(pr.url);
-      let issuesClosedViaBody = getIssuesClosedViaBody(pr.body);
-
-      debug(
-        JSON.stringify({ pr: pr.number, linkedIssues, issuesClosedViaBody })
-      );
-
-      let uniqueIssues = new Set([...linkedIssues, ...issuesClosedViaBody]);
-
-      return {
-        commit,
-        number: pr.number,
-        issues: [...uniqueIssues],
-      };
-    })
-  );
-
-  return result.filter((pr: any): pr is MergedPR => pr != undefined);
-}
-
-let referencedIssueResultSchema = z.object({
-  data: z.object({
-    resource: z.object({
-      closingIssuesReferences: z.object({
-        nodes: z.array(z.object({ number: z.number() })),
-        pageInfo: z.object({
-          hasNextPage: z.boolean(),
-          endCursor: z.string().nullable(),
-        }),
-      }),
-    }),
-  }),
-});
-
-async function getIssuesLinkedToPullRequest(
-  prHtmlUrl: string
-): Promise<Array<number>> {
-  let gql = String.raw;
-
-  let query = gql`
-    query ($prHtmlUrl: URI!, $endCursor: String) {
-      resource(url: $prHtmlUrl) {
-        ... on PullRequest {
-          closingIssuesReferences(first: 100, after: $endCursor) {
-            nodes {
-              number
-            }
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
-          }
-        }
-      }
-    }
-  `;
-
-  let result = await execCmd(
-    "gh",
-    "api",
-    "graphql",
-    "--paginate",
-    "--field",
-    `prHtmlUrl=${prHtmlUrl}`,
-    "--raw-field",
-    `query=${trimNewlines(query)}`
-  );
-
-  if (result.stderr) {
-    core.error(result.stderr);
-    throw new Error(result.stderr);
-  }
-
-  debug(result.stdout);
-
-  let parsed = JSON.parse(result.stdout);
-
-  let valid = referencedIssueResultSchema.safeParse(parsed);
-
-  if (!valid.success) {
-    core.error(`Unexpected result from graphql query`);
-    core.error(JSON.stringify(valid.error));
-    throw new Error(`Unexpected result from graphql query`);
-  }
-
-  return valid.data.data.resource.closingIssuesReferences.nodes.map(
-    (node) => node.number
-  );
 }
 
 async function getIssueLabels(issue: number) {
