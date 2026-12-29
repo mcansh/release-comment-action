@@ -40,6 +40,12 @@ type Release = {
 };
 
 async function getTargets() {
+  let shallow = await execCmd("git", "rev-parse", "--is-shallow-repository");
+  if (shallow.stdout === "true") {
+    throw new Error(
+      "Release history is incomplete. Check out with fetch-depth: 0."
+    );
+  }
   if (!PACKAGES) {
     if (!PACKAGE_NAME)
       core.warning("`PACKAGE_NAME` is not set, we'll get all tags");
@@ -85,11 +91,18 @@ function addReleases<K>(
 async function main() {
   let commits = new Map<string, Set<Release>>();
   for (let { name, directory, currentTag } of await getTargets()) {
-    let { latest, previous, isStable } = await findBoundingTags(
+    let range = await findBoundingTags(
       name,
       !currentTag && INCLUDE_NIGHTLY,
       currentTag
     );
+    if (!range) {
+      core.warning(
+        `Skipping ${currentTag}: no earlier package tags in history.`
+      );
+      continue;
+    }
+    let { latest, previous, isStable } = range;
     let release = { version: currentTag ?? latest.clean, isStable };
     for (let commit of await getCommits(previous, latest, directory)) {
       addReleases(commits, commit, [release]);
@@ -135,7 +148,7 @@ async function getCommits(
     "git",
     "log",
     "--pretty=format:%H",
-    `${from.raw}...${to.raw}`,
+    `refs/tags/${from.raw}..refs/tags/${to.raw}`,
     "--",
     directory
   );

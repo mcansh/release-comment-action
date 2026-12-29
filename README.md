@@ -42,7 +42,13 @@ Run the action once per release commit after pushing all package tags. Check out
 
 For example, if the release commit has tags `@demo/core@1.1.0` and `cli@4.2.1`, the action checks each directory against its own previous release. A PR that changed both packages gets one comment listing both tags. A linked issue also gets one comment per run. The action removes configured labels if at least one listed release is stable.
 
-Each released package needs a previous tag. The action fails before posting comments if it cannot find the previous release or if a package has multiple version tags on the release commit.
+When a package has no earlier tags in the release history, the action warns and skips that package. Other packages still get comments. The action stops before posting if a package has multiple version tags on the release commit or the checkout is shallow.
+
+### Release ranges
+
+With a single package, the action uses the triggering tag or a matching tag on `HEAD`. If neither exists, it uses the most recent matching tag reachable from `HEAD`.
+
+The action checks commits reachable from the release tag that the previous tag does not include. Stable releases compare against the highest earlier stable version in the same major. A new major such as `2.0.0` compares against the previous major. The first prerelease in a channel, such as `2.0.0-rc.0`, uses the same stable baseline. Later numbered prereleases require the preceding number in that channel. Nightly releases compare against the previous matching tag.
 
 ### Options
 
