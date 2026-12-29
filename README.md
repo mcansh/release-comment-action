@@ -11,24 +11,48 @@ Basic usage can be enabled simply by using the following.
   uses: remix-run/release-comment-action@0.4.1
 ```
 
-This covers a lot of use cases, even this repo uses this set up, however in a monorepo set up you may want to to follow a specific package (like `remix`, or `react-router`). In those situations the following can be used to filter on only the `remix` tag and only commits that affect the `./packages` directory.
+To follow only `remix@<version>` tags and commits that affect `./packages`, set `PACKAGE_NAME` and `DIRECTORY_TO_CHECK`.
 
 ```yaml
 - name: 📝 Comment on related issues and pull requests
   uses: remix-run/release-comment-action@0.4.1
   with:
     DIRECTORY_TO_CHECK: "./packages"
-    PACKAGE_VERSION_TO_FOLLOW: "remix"
+    PACKAGE_NAME: "remix"
 ```
+
+### Independently versioned packages
+
+Run the action once per release commit after pushing all package tags. Check out the release commit with full history and tags. Replace `<ref>` with a revision that includes `PACKAGES`.
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: remix-run/release-comment-action@<ref>
+  with:
+    PACKAGES: |
+      {
+        "@demo/core": "packages/core",
+        "cli": "packages/cli"
+      }
+```
+
+`PACKAGES` maps each package name to its directory. Omit `PACKAGE_NAME` and `DIRECTORY_TO_CHECK`. The action skips packages without a matching tag on `HEAD` and ignores global nightly tags.
+
+For example, if the release commit has tags `@demo/core@1.1.0` and `cli@4.2.1`, the action checks each directory against its own previous release. A PR that changed both packages gets one comment listing both tags. A linked issue also gets one comment per run. The action removes configured labels if at least one listed release is stable.
+
+Each released package needs a previous tag. The action fails before posting comments if it cannot find the previous release or if a package has multiple version tags on the release commit.
 
 ### Options
 
-| Option                    | Required | Default                  |
-| ------------------------- | -------- | ------------------------ |
-| GH_TOKEN                  | n        | ${{ github.token }}      |
-| GITHUB_REPOSITORY         | n        | ${{ github.repository }} |
-| DIRECTORY_TO_CHECK        | n        | ./                       |
-| PACKAGE_VERSION_TO_FOLLOW | n        |                          |
+| Option             | Required | Default                  |
+| ------------------ | -------- | ------------------------ |
+| GH_TOKEN           | n        | ${{ github.token }}      |
+| GITHUB_REPOSITORY  | n        | ${{ github.repository }} |
+| DIRECTORY_TO_CHECK | n        | ./                       |
+| PACKAGES           | n        |                          |
+| PACKAGE_NAME       | n        |                          |
 
 [remix]: https://github.com/remix-run/remix
 [react_router]: https://github.com/remix-run/react-router

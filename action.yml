@@ -24,11 +24,14 @@ inputs:
     description: "Whether to actually comment on PRs/issues or not"
     required: false
     default: "false"
+  PACKAGES:
+    description: "JSON object mapping package names to directories. Only name@version tags on HEAD are processed. Use instead of PACKAGE_NAME and DIRECTORY_TO_CHECK."
+    required: false
   PACKAGE_NAME:
     description: "The package name to follow - useful in monorepos to filter git tags (e.g. `@remix-run/v1-route-convention`, or `remix`)"
     required: false
   INCLUDE_NIGHTLY:
-    description: "Whether to include nightly releases or not (only applies when `PACKAGE_TAG_PREFIX` is set)"
+    description: "Whether to include nightly releases or not (only applies to global nightly tags with `PACKAGE_NAME`)"
     required: true
     default: "true"
   PR_LABELS_TO_REMOVE:
