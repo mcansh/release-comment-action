@@ -11245,20 +11245,9 @@ const core = __importStar(__nccwpck_require__(7733));
 const semver_1 = __importDefault(__nccwpck_require__(1228));
 const zod_1 = __nccwpck_require__(9303);
 const discovery_1 = __nccwpck_require__(3935);
+const plan_1 = __nccwpck_require__(4018);
 const exec_1 = __nccwpck_require__(3265);
 const tags_1 = __nccwpck_require__(2404);
-/*
-To run locally, you can provide inputs with `INPUT_` prefixes:
-
-INPUT_DRY_RUN="true" \
-INPUT_PACKAGE_NAME="react-router" \
-INPUT_DIRECTORY_TO_CHECK="packages/." \
-INPUT_GITHUB_REPOSITORY="remix-run/react-router" \
-INPUT_INCLUDE_NIGHTLY="false" \
-INPUT_ISSUE_LABELS_TO_REMOVE="awaiting release" \
-INPUT_ISSUE_LABELS_TO_KEEP_OPEN="🗺️Roadmap" \
-node ../release-comment-action/dist/index.js
-*/
 let PACKAGES = core.getInput("PACKAGES");
 let PACKAGE_NAME = core.getInput("PACKAGE_NAME");
 let DIRECTORY_TO_CHECK = core.getInput("DIRECTORY_TO_CHECK");
@@ -11302,12 +11291,6 @@ async function getTargets() {
         return matches.map((currentTag) => ({ name, directory, currentTag }));
     });
 }
-function addReleases(groups, key, releases) {
-    let group = groups.get(key) ?? new Set();
-    for (let release of releases)
-        group.add(release);
-    groups.set(key, group);
-}
 async function main() {
     let commits = new Map();
     for (let { name, directory, currentTag } of await getTargets()) {
@@ -11317,24 +11300,30 @@ async function main() {
             continue;
         }
         let { latest, previous, isStable } = range;
-        let release = { version: currentTag ?? latest.clean, isStable };
+        let release = {
+            tag: latest.raw,
+            version: currentTag ?? latest.clean,
+            isStable,
+        };
         for (let commit of await getCommits(previous, latest, directory)) {
-            addReleases(commits, commit, [release]);
+            let releases = commits.get(commit) ?? new Set();
+            releases.add(release);
+            commits.set(commit, releases);
         }
     }
-    let pulls = new Map();
-    let issues = new Map();
-    for (let pr of await (0, discovery_1.findMergedPRs)([...commits.keys()], GITHUB_REPOSITORY)) {
-        let releases = commits.get(pr.commit);
-        addReleases(pulls, pr.number, releases);
-        for (let issue of pr.issues)
-            addReleases(issues, issue, releases);
+    let pulls = await (0, discovery_1.findMergedPRs)([...commits.keys()], GITHUB_REPOSITORY);
+    let targets = (0, plan_1.planAnnouncements)(commits, pulls);
+    let operations = [];
+    for (let target of targets) {
+        operations.push(...(await planOperations(target)));
     }
-    for (let [number, releases] of pulls) {
-        await commentOnPr(number, [...releases]);
-    }
-    for (let [number, releases] of issues) {
-        await commentOnIssue(number, [...releases]);
+    for (let { kind, action, number, args, preview } of operations) {
+        if (DRY_RUN) {
+            debug(`[dry-run] would ${preview}`);
+        }
+        else {
+            await (0, exec_1.execCmd)("gh", kind, action, String(number), ...args, "--repo", GITHUB_REPOSITORY);
+        }
     }
 }
 function releaseComment(releases, subject) {
@@ -11360,57 +11349,50 @@ async function getCommits(from, to, directory) {
     debug(`> commitCount: ${gitCommits.length}`);
     return gitCommits;
 }
-async function commentOnPr(number, releases) {
-    let prComment = releaseComment(releases, "pull request");
-    debug(`\nPR: https://github.com/${GITHUB_REPOSITORY}/pull/${number}`);
-    if (DRY_RUN) {
-        debug(`[dry-run] would comment on PR #${number}: ${prComment}`);
-        return;
-    }
-    await (0, exec_1.execCmd)("gh", "pr", "comment", String(number), "--body", prComment);
-    if (PR_LABELS_TO_REMOVE && releases.some((release) => release.isStable)) {
-        await (0, exec_1.execCmd)("gh", "pr", "edit", String(number), "--remove-label", PR_LABELS_TO_REMOVE);
-    }
-}
-async function commentOnIssue(issue, releases) {
-    let issueComment = releaseComment(releases, "issue");
-    let isStable = releases.some((release) => release.isStable);
-    debug(`Issue: https://github.com/${GITHUB_REPOSITORY}/issues/${issue}`);
-    let shouldClose = !ISSUE_LABELS_TO_KEEP_OPEN;
-    if (ISSUE_LABELS_TO_KEEP_OPEN) {
+async function planOperations({ kind, number, releases }) {
+    let isPr = kind === "pr";
+    let target = `${isPr ? "PR" : "issue"} #${number}`;
+    let body = releaseComment(releases, isPr ? "pull request" : "issue");
+    let operations = [
+        {
+            kind,
+            number,
+            action: "comment",
+            args: ["--body", body],
+            preview: `comment on ${target}: ${body}`,
+        },
+    ];
+    let remove = isPr ? PR_LABELS_TO_REMOVE : ISSUE_LABELS_TO_REMOVE;
+    let keepOpen = isPr ? "" : ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase();
+    let close = !isPr;
+    if (keepOpen) {
         try {
-            let labels = await getIssueLabels(issue);
-            console.log("Labels on issue #" + issue + ": " + labels.join(", "));
-            shouldClose = !labels.some((label) => label.toLowerCase() === ISSUE_LABELS_TO_KEEP_OPEN.toLowerCase());
+            let labels = await getIssueLabels(number);
+            close = !labels.some((label) => label.toLowerCase() === keepOpen);
         }
-        catch (err) {
-            core.warning(`Leaving issue #${issue} open because its labels could not be verified: ${String(err)}`);
-        }
-    }
-    if (DRY_RUN) {
-        debug(`[dry-run] would comment on issue #${issue}: ${issueComment}`);
-        if (shouldClose) {
-            debug(`[dry-run] would close issue #${issue}`);
-        }
-        if (ISSUE_LABELS_TO_REMOVE && isStable) {
-            debug(`[dry-run] would remove label "${ISSUE_LABELS_TO_REMOVE}" from issue #${issue}`);
+        catch (error) {
+            close = false;
+            core.warning(`Leaving issue #${number} open because its labels could not be verified: ${String(error)}`);
         }
     }
-    else {
-        // Comment on linked issue
-        await (0, exec_1.execCmd)("gh", "issue", "comment", String(issue), "--body", issueComment);
-        // Close linked issue
-        if (shouldClose) {
-            await (0, exec_1.execCmd)("gh", "issue", "close", String(issue));
-        }
-        else {
-            debug(`Skipping close of issue #${issue} due to "${ISSUE_LABELS_TO_KEEP_OPEN}" label`);
-        }
-        // Remove labels from linked issue
-        if (ISSUE_LABELS_TO_REMOVE && isStable) {
-            await (0, exec_1.execCmd)("gh", "issue", "edit", String(issue), "--remove-label", ISSUE_LABELS_TO_REMOVE);
-        }
+    if (close)
+        operations.push({
+            kind,
+            number,
+            action: "close",
+            args: [],
+            preview: `close ${target}`,
+        });
+    if (remove && releases.some((release) => release.isStable)) {
+        operations.push({
+            kind,
+            number,
+            action: "edit",
+            args: ["--remove-label", remove],
+            preview: `remove label "${remove}" from ${target}`,
+        });
     }
+    return operations;
 }
 async function getIssueLabels(issue) {
     let { stdout } = await (0, exec_1.execCmd)("gh", "api", "--paginate", "--slurp", `repos/${GITHUB_REPOSITORY}/issues/${issue}/labels?per_page=100`);
@@ -11425,6 +11407,46 @@ main().then(() => {
 }, (error) => {
     core.setFailed(`Action failed with error ${error}`);
 });
+
+
+/***/ }),
+
+/***/ 4018:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.planAnnouncements = void 0;
+function planAnnouncements(commits, pulls) {
+    let targets = new Map();
+    function add(kind, number, releases) {
+        let target = targets.get(number);
+        if (!target) {
+            target = { kind, number, releases: [] };
+            targets.set(number, target);
+        }
+        if (target.kind !== kind)
+            throw new Error(`Conflicting target types for #${number}`);
+        for (let release of releases) {
+            if (!target.releases.some((item) => item.tag === release.tag))
+                target.releases.push(release);
+        }
+    }
+    for (let pr of pulls) {
+        let releases = commits.get(pr.commit);
+        if (!releases)
+            throw new Error(`Unknown release commit ${pr.commit}`);
+        add("pr", pr.number, releases);
+        for (let issue of pr.issues)
+            add("issue", issue, releases);
+    }
+    for (let target of targets.values()) {
+        target.releases.sort((a, b) => a.tag.localeCompare(b.tag, "en"));
+    }
+    return [...targets.values()].sort((a, b) => a.kind === b.kind ? a.number - b.number : a.kind === "pr" ? -1 : 1);
+}
+exports.planAnnouncements = planAnnouncements;
 
 
 /***/ }),

@@ -68,3 +68,7 @@ The action checks commits reachable from the release tag that the previous tag d
 The action reads GitHub's closing references and local references such as `Fixes #42` in PR descriptions. Use `ISSUE_LABELS_TO_KEEP_OPEN` to specify a single label, such as `Roadmap`. The action checks every page of labels, ignores case, and leaves the issue open if the lookup fails.
 
 The action searches for merged PRs in batches of up to eight commits per GitHub request. It checks every matching PR, including merges into release branches, and follows additional pages of PRs and linked issues. It ignores Changesets version PRs and linked issues outside the current repository.
+
+### Preview the plan
+
+Set `DRY_RUN: "true"` to see the comments, issue closures, and label removals without writing to GitHub. The action plans all targets before the first write. It orders package versions by tag and processes each PR or issue once per run. Give the job read access to contents, issues, and pull requests for previews. Live runs also need write access to issues and pull requests.
